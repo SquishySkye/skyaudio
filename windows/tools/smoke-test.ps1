@@ -26,14 +26,15 @@ function Wait-Window($app) {
 }
 
 $failed = $false
-# Nachgebauter Empfänger auf Port 80 (HTTP) und 7355 (Suche), damit Status, Lautstärke und Stream-Zeilen erscheinen
+# Nachgebauter Empfänger auf Port 18080 (HTTP; 80 belegt der Bauserver selbst) und 7355 (Suche), damit Status, Lautstärke und Stream-Zeilen erscheinen
 # UTF-8: Windows-Python schreibt sonst in der alten Codepage und bricht bei "Küche" ab
 $env:PYTHONUTF8 = "1"
-$fake = Start-Process -FilePath "python" -ArgumentList "$FakeDevice --port 80 --udp 7355" -WindowStyle Hidden -PassThru `
+$env:SKYAUDIO_HTTP_PORT = "18080"  # die App fragt den Empfänger dann dort ab
+$fake = Start-Process -FilePath "python" -ArgumentList "$FakeDevice --port 18080 --udp 7355" -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $OutDir "fake.txt") -RedirectStandardError (Join-Path $OutDir "fake-fehler.txt")
 Start-Sleep -Seconds 2
 try {
-    $probe = Invoke-RestMethod -Uri "http://127.0.0.1/api/status" -TimeoutSec 5
+    $probe = Invoke-RestMethod -Uri "http://127.0.0.1:18080/api/status" -TimeoutSec 5
     Write-Host "Nachgebauter Empfänger antwortet: $($probe.name)"
 } catch {
     Write-Host "Nachgebauter Empfänger antwortet NICHT: $_"

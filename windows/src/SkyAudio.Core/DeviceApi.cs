@@ -82,27 +82,32 @@ namespace SkyAudio
     /// <summary>Kleine Hülle um die HTTP-Schnittstelle des Empfängers.</summary>
     public static class DeviceApi
     {
+        /// <summary>HTTP-Port des Empfängers, 80. Nur Tests setzen SKYAUDIO_HTTP_PORT (wie beim Linux-Dienst),
+        /// etwa auf dem Windows-Bauserver, wo Port 80 schon belegt ist.</summary>
+        public static readonly int DefaultPort =
+            int.TryParse(Environment.GetEnvironmentVariable("SKYAUDIO_HTTP_PORT"), out var port) ? port : 80;
+
         // Ohne Proxy: Das Gerät steht im lokalen Netz, ein Proxy käme gar nicht hin.
         private static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false })
         {
             Timeout = TimeSpan.FromMilliseconds(1500),
         };
 
-        public static async Task<DeviceStatus> GetStatusAsync(string host, int port = 80)
+        public static async Task<DeviceStatus> GetStatusAsync(string host, int port = 0)
         {
-            string json = await Http.GetStringAsync($"http://{host}:{port}/api/status").ConfigureAwait(false);
+            string json = await Http.GetStringAsync($"http://{host}:{(port == 0 ? DefaultPort : port)}/api/status").ConfigureAwait(false);
             return DeviceStatus.Parse(json);
         }
 
-        public static Task SetVolumeAsync(string host, double volume, int port = 80) =>
+        public static Task SetVolumeAsync(string host, double volume, int port = 0) =>
             PostAsync(host, port, "/api/volume", JsonSerializer.Serialize(new { volume = Math.Clamp(volume, 0, 1) }));
 
-        public static Task SetMutedAsync(string host, bool muted, int port = 80) =>
+        public static Task SetMutedAsync(string host, bool muted, int port = 0) =>
             PostAsync(host, port, "/api/volume", JsonSerializer.Serialize(new { muted }));
 
         private static async Task PostAsync(string host, int port, string path, string json)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{host}:{port}{path}")
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{host}:{(port == 0 ? DefaultPort : port)}{path}")
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
             };

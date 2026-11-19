@@ -244,7 +244,7 @@ namespace SkyAudio
 
         public void OpenWeb()
         {
-            if (!string.IsNullOrEmpty(Host)) _platform.OpenUrl($"http://{Host}/");
+            if (!string.IsNullOrEmpty(Host)) _platform.OpenUrl(DeviceApi.DefaultPort == 80 ? $"http://{Host}/" : $"http://{Host}:{DeviceApi.DefaultPort}/");
         }
 
         // --- intern ---
