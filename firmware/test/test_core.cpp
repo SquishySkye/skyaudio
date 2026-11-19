@@ -1218,6 +1218,11 @@ void testRoomsPlayInSync() {
 
   struct InFlight { double arriveRealUs; std::vector<uint8_t> bytes; };
   std::vector<InFlight> network;
+  // Nachforderung wie auf dem ESP: Folger meldet Lücken, Leiter schickt aus seinem Paketring nach
+  RoomGapTracker gaps;
+  struct NackInFlight { double arriveRealUs; NackRange range; };
+  std::vector<NackInFlight> nacks;
+  uint32_t resent = 0;
   struct TimeRequest { double arriveRealUs; int64_t t1; };
   std::vector<TimeRequest> timeRequests;
   struct TimeReply { double arriveRealUs; int64_t t1; int64_t t2; };
@@ -1287,7 +1292,30 @@ void testRoomsPlayInSync() {
       RoomAudioHeader header;
       std::memcpy(&header, it->bytes.data(), sizeof(header));
       follower.core.syncLane().onPacket(header, it->bytes.data() + sizeof(header), it->bytes.size() - sizeof(header), nowMs);
+      gaps.onPacket(header.frameIndex, static_cast<uint32_t>((it->bytes.size() - sizeof(header)) / 6), header.sampleRate, nowMs);
       it = network.erase(it);
+    }
+    // Folger fordert fehlende Pakete nach (Weg zum Leiter wie die Tonpakete: verzögert, kann verloren gehen)
+    NackRange ranges[kMaxNackRanges];
+    const size_t wanted = gaps.collect(ranges, kMaxNackRanges, nowMs, [&](uint32_t start, uint32_t frames) {
+      return follower.core.syncLane().missing(start, frames);
+    });
+    for (size_t i = 0; i < wanted; ++i) {
+      if (lossPercent(random) < 3) continue;
+      nacks.push_back({realUs + netDelayUs(random), ranges[i]});
+    }
+    for (auto it = nacks.begin(); it != nacks.end();) {
+      if (it->arriveRealUs > realUs) { ++it; continue; }
+      std::vector<uint8_t> copy(RoomTap::kRoomPacketBytes);
+      for (uint32_t f = it->range.start; static_cast<int32_t>(f - (it->range.start + it->range.frames)) < 0;) {
+        if (!leader.core.roomTap().copyPacketWith(f, copy.data())) break;
+        RoomAudioHeader header;
+        std::memcpy(&header, copy.data(), sizeof(header));
+        ++resent;
+        if (lossPercent(random) >= 3) network.push_back({realUs + netDelayUs(random), copy});
+        f = header.frameIndex + kRoomFramesPerPacket;
+      }
+      it = nacks.erase(it);
     }
 
     // Folger rendert so viele Blöcke, wie seine eigene (schnellere) DAC-Uhr in dieser Zeit verlangt
@@ -1316,7 +1344,11 @@ void testRoomsPlayInSync() {
   for (const auto& [t, v] : leaderOut) lv.push_back(v);
   for (const auto& [t, v] : followerOut) fv.push_back(v);
   if (lv.size() > (1u << 16) && fv.size() > (1u << 16)) {
-    std::printf("  SINAD im Spektrum: Leiter %.1f dB, Folger %.1f dB\n", spectrumSinad(lv, kRate), spectrumSinad(fv, kRate));
+    const double leaderSinad = spectrumSinad(lv, kRate), followerSinad = spectrumSinad(fv, kRate);
+    std::printf("  SINAD im Spektrum: Leiter %.1f dB, Folger %.1f dB (Lücken %u, nachgeschickt %u, verdeckt %u Frames)\n",
+                leaderSinad, followerSinad, gaps.requested(), resent, follower.core.syncLane().concealed());
+    // Mit Nachforderung darf der Folger trotz 3 % Verlust kaum schlechter sein als der Leiter
+    CHECK(followerSinad > leaderSinad - 6.0, "Folger %.1f dB statt ~%.1f dB", followerSinad, leaderSinad);
   }
   double diff = phase(followerOut) - phase(leaderOut);
   while (diff > kPi) diff -= 2 * kPi;

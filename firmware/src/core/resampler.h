@@ -4,13 +4,15 @@
 // Ohne Ausgleich läuft der Puffer irgendwann leer oder über. Der ESP32-S3 hat keine APLL, mit der man
 // den I2S-Takt fein nachziehen könnte, deshalb wird das Signal minimal in der Software umgerechnet.
 //
-// Verfahren: Kaiser-gefensterter Sinc mit 32 Stützstellen. Die Koeffizienten liegen für 256 Teilpositionen
-// in einer Tabelle (einmal für alle Spuren, 33 KB), dazwischen wird linear interpoliert. Das Verhältnis liegt
-// immer sehr nah bei 1, ein Tiefpass ist also nicht nötig. Bei Teilposition 0 ist das Filter exakt ein
-// Einheitsimpuls.
+// Verfahren: Kaiser-gefensterter Sinc (Beta 9) mit 16 Stützstellen. Die Koeffizienten liegen für 256
+// Teilpositionen in einer Tabelle (einmal für alle Spuren, 16 KB), dazwischen wird linear interpoliert. Das
+// Verhältnis liegt immer sehr nah bei 1, ein Tiefpass ist also nicht nötig. Bei Teilposition 0 ist das Filter
+// exakt ein Einheitsimpuls.
 //
-// Vorher 16 Stützstellen/64 Teilpositionen: gemessen (SINAD bei 2000 ppm Taktausgleich, 48 kHz) 89 dB bei 1 kHz,
-// aber nur 61 dB bei 20 kHz, also deutlich schlechter als der DAC (PCM5102A ~93 dB THD+N). Siehe testChainSinad.
+// Auslegung (gemessen, Resampler allein bei 100 ppm): Entscheidend ist die feine Tabelle. Mit 64 Teilpositionen
+// blieb der Fehler der linearen Interpolation bei 85–90 dB; mit 256 sind es 109–130 dB bis 20 kHz, bei 48 und
+// 96 kHz. 32 Stützstellen brachten kaum mehr (+1–2 dB), kosteten auf dem ESP aber doppelt so viel
+// (2,8 µs je Frame und Spur, bei 96 kHz ein Viertel von Kern 1). Der DAC (PCM5102A, ~93 dB) bleibt die Grenze.
 #pragma once
 
 #include <cstdint>
@@ -19,7 +21,7 @@ namespace skyaudio {
 
 class SincResampler {
  public:
-  static constexpr int kTaps = 32;
+  static constexpr int kTaps = 16;
   static constexpr int kPhases = 256;
 
   SincResampler();
@@ -74,7 +76,7 @@ class SincResampler {
     head_ = (head_ + 1) % kTaps;
   }
 
-  // Für alle Instanzen gemeinsam (einmal berechnet): 257 × 32 Float = 33 KB statt 33 KB je Spur
+  // Für alle Instanzen gemeinsam (einmal berechnet): 257 × 16 Float = 16 KB statt 16 KB je Spur
   static float table_[kPhases + 1][kTaps];
   static bool tableReady_;
   float history_[2][kTaps * 2];

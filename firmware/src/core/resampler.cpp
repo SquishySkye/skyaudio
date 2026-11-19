@@ -8,7 +8,7 @@ namespace skyaudio {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-// Kaiser-Beta: mit 32 Stützstellen bester Kompromiss aus Genauigkeit bis 20 kHz und Fehler durch das Fenster
+// Kaiser-Beta: bester Kompromiss aus Genauigkeit bis 20 kHz und Fehler durch das Fenster
 // (auf dem Host mit testChainSinad ausgemessen)
 constexpr double kKaiserBeta = 9.0;
 

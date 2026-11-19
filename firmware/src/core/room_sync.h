@@ -28,6 +28,7 @@ namespace skyaudio {
 constexpr uint32_t kMagicRoomAudio = 0x4D594B53;  // "SKYM": Leiter → Folger, Ton mit Spielzeitpunkt
 constexpr uint32_t kMagicRoomTime = 0x54594B53;   // "SKYT": Uhrabgleich Folger ↔ Leiter
 constexpr uint32_t kMagicRoomGroup = 0x47594B53;  // "SKYG": Gruppe beitreten/verlassen
+constexpr uint32_t kMagicRoomNack = 0x4C594B53;   // "SKYL": Folger → Leiter, fehlende Tonpakete nachfordern
 constexpr uint8_t kRoomFlagSealed = 1;            // Rest des Pakets ist AES-GCM-verschlüsselt (Audio-Passwort)
 // 200 Frames (4,2 ms bei 48 kHz): 240 statt 400 Pakete pro Sekunde und Raum schonen Funk und Prozessor; mit Kopf und
 // Verschlüsselung 1260 Byte, also noch ohne Aufteilung im WLAN.
@@ -80,6 +81,73 @@ static_assert(sizeof(RoomGroupPacket) == 48, "Wire-Format: Gruppe");
 // Lesbarer Teil einer Einladung; der Name dahinter ist der verschlüsselte Inhalt. Nie leer verschlüsseln: Die
 // AES-Hardware des ESP32-S3 (mit DMA) wartet bei Länge 0 sonst endlos (Task-Watchdog, Neustart).
 constexpr size_t kRoomGroupClear = 16;
+
+// Nachforderung eines Folgers: Frame-Bereiche, deren Pakete fehlen. Der Leiter schickt sie aus seinem Paketring
+// noch einmal (neu verschlüsselt, frische Nonce). Ohne Inhalt, der geheim wäre; der Leiter nimmt sie nur von
+// Mitgliedern seiner Gruppe an und begrenzt die Menge.
+struct RoomNackPacket {
+  uint32_t magic;
+  uint8_t version;
+  uint8_t count;       // gültige Einträge in ranges
+  uint16_t reserved;
+  uint32_t groupId;
+  NackRange ranges[kMaxNackRanges];
+};
+static_assert(sizeof(RoomNackPacket) == 76, "Wire-Format: Raum-Nachforderung");
+
+// --- Folger: merkt sich Lücken im Paketstrom und sagt, wann sie nachgefordert werden sollen ---
+// Netzwerk-Task: onPacket für jedes Tonpaket, collect regelmäßig. Ein Paket fehlt, wenn nach ihm schon ein
+// späteres kam. Nachgefordert wird nach kFirstDelayMs (vertauscht ankommende Pakete sollen keine Nachforderung
+// auslösen; in der Simulation waren das sonst 9 von 10) und dann noch zweimal im Abstand von kRetryMs, solange
+// es im Puffer fehlt (isMissing). Bei 150 ms Gruppenverzögerung bleiben dafür ~140 ms.
+class RoomGapTracker {
+ public:
+  static constexpr int kMaxGaps = 16;
+  static constexpr uint32_t kFirstDelayMs = 15;
+  static constexpr uint32_t kRetryMs = 25;
+  static constexpr int kMaxTries = 3;
+
+  void reset() { haveExpected_ = false; count_ = 0; }
+  void onPacket(uint32_t frameIndex, uint32_t frames, uint32_t sampleRate, uint32_t nowMs);
+  // Schreibt fällige Bereiche nach out (höchstens max) und liefert ihre Anzahl.
+  template <typename IsMissing>
+  size_t collect(NackRange* out, size_t max, uint32_t nowMs, IsMissing&& isMissing) {
+    size_t written = 0;
+    for (int i = 0; i < count_;) {
+      Gap& gap = gaps_[i];
+      const bool missing = isMissing(gap.start, gap.frames);
+      const bool expired = gap.tries >= kMaxTries && nowMs - gap.lastSentMs >= kRetryMs;
+      if (!missing || expired) {
+        gaps_[i] = gaps_[--count_];  // erledigt (angekommen) oder aufgegeben
+        continue;
+      }
+      const bool due = gap.tries == 0 ? nowMs - gap.createdMs >= kFirstDelayMs
+                                      : gap.tries < kMaxTries && nowMs - gap.lastSentMs >= kRetryMs;
+      if (written < max && due) {
+        out[written++] = NackRange{gap.start, gap.frames};
+        gap.lastSentMs = nowMs;
+        ++gap.tries;
+      }
+      ++i;
+    }
+    return written;
+  }
+  uint32_t requested() const { return requested_; }
+
+ private:
+  struct Gap {
+    uint32_t start;
+    uint32_t frames;
+    uint32_t createdMs;
+    uint32_t lastSentMs;
+    int tries;
+  };
+  Gap gaps_[kMaxGaps];
+  int count_ = 0;
+  bool haveExpected_ = false;
+  uint32_t expected_ = 0;  // nächster erwarteter Frame (Ende des neuesten Pakets)
+  uint32_t requested_ = 0; // Statistik: so viele Lücken erkannt
+};
 
 // --- Uhrabgleich des Folgers ---
 class ClockSync {
@@ -144,6 +212,8 @@ class SyncLane {
   double measuredRate() const { return rateEstimate_.load(std::memory_order_relaxed); }
   int32_t errorUs() const { return errorUs_.load(std::memory_order_relaxed); }  // + = zu spät
   bool locked() const { return locked_.load(std::memory_order_relaxed); }
+  // Fehlt im Puffer ein Frame aus diesem Bereich (für die Nachforderung, aus dem Netzwerk-Task)?
+  bool missing(uint32_t start, uint32_t frames) const { return buffer_.missingAny(start, frames); }
   uint32_t relocks() const { return relocks_.load(std::memory_order_relaxed); }
   uint32_t concealed() const { return concealed_.load(std::memory_order_relaxed); }
 
@@ -228,6 +298,9 @@ class RoomTap {
 
   // Netzwerk-Task: nächstes fertiges Paket; false = keins da. Bleibt bis zum nächsten Aufruf gültig.
   bool takePacket(const uint8_t*& data, size_t& length);
+  // Netzwerk-Task, für Nachforderungen: kopiert das schon verschickte Paket, das frame enthält, nach out
+  // (kRoomPacketBytes). false = nicht mehr im Ring (zu alt) oder noch nicht fertig.
+  bool copyPacketWith(uint32_t frame, uint8_t* out) const;
 
  private:
   float* delay_ = nullptr;

@@ -1,5 +1,7 @@
 #include "aes_gcm.h"
 
+#include "hot_path.h"  // für ältere Sender (SKYE): Entschlüsseln je Paket auf Kern 0
+
 #include <cstring>
 
 namespace skyaudio {
@@ -114,7 +116,7 @@ void AesGcm::clear() {
   std::memset(hh_, 0, sizeof(hh_));
 }
 
-void AesGcm::encryptBlock(const uint8_t in[16], uint8_t out[16]) const {
+SKYAUDIO_HOT void AesGcm::encryptBlock(const uint8_t in[16], uint8_t out[16]) const {
   const uint32_t* rk = roundKeys_;
   uint32_t s0 = loadBe32(in) ^ rk[0], s1 = loadBe32(in + 4) ^ rk[1], s2 = loadBe32(in + 8) ^ rk[2], s3 = loadBe32(in + 12) ^ rk[3];
   for (int round = 1; round < 14; ++round) {
@@ -137,7 +139,7 @@ void AesGcm::encryptBlock(const uint8_t in[16], uint8_t out[16]) const {
 }
 
 // x = x · H in GF(2^128) (mbedTLS gcm_mult)
-void AesGcm::ghashMultiply(uint8_t x[16]) const {
+SKYAUDIO_HOT void AesGcm::ghashMultiply(uint8_t x[16]) const {
   uint8_t lo = x[15] & 0xf;
   uint64_t zh = hh_[lo], zl = hl_[lo];
   for (int i = 15; i >= 0; --i) {
@@ -160,7 +162,7 @@ void AesGcm::ghashMultiply(uint8_t x[16]) const {
   storeBe64(x + 8, zl);
 }
 
-void AesGcm::computeTag(const uint8_t j0[16], const uint8_t* aad, size_t aadLength, const uint8_t* cipher, size_t length,
+SKYAUDIO_HOT void AesGcm::computeTag(const uint8_t j0[16], const uint8_t* aad, size_t aadLength, const uint8_t* cipher, size_t length,
                         uint8_t tag[16]) const {
   uint8_t x[16] = {};
   const auto absorb = [&](const uint8_t* data, size_t size) {
@@ -182,7 +184,7 @@ void AesGcm::computeTag(const uint8_t j0[16], const uint8_t* aad, size_t aadLeng
   for (int i = 0; i < 16; ++i) tag[i] = static_cast<uint8_t>(x[i] ^ ej0[i]);
 }
 
-void AesGcm::ctr(const uint8_t j0[16], const uint8_t* in, size_t length, uint8_t* out) const {
+SKYAUDIO_HOT void AesGcm::ctr(const uint8_t j0[16], const uint8_t* in, size_t length, uint8_t* out) const {
   uint8_t counter[16], stream[16];
   std::memcpy(counter, j0, 16);
   for (size_t done = 0; done < length; done += 16) {
@@ -203,7 +205,7 @@ void AesGcm::seal(const uint8_t nonce[kNonceBytes], const uint8_t* aad, size_t a
   computeTag(j0, aad, aadLength, cipher, length, tag);
 }
 
-bool AesGcm::open(const uint8_t nonce[kNonceBytes], const uint8_t* aad, size_t aadLength, const uint8_t* cipher, size_t length,
+SKYAUDIO_HOT bool AesGcm::open(const uint8_t nonce[kNonceBytes], const uint8_t* aad, size_t aadLength, const uint8_t* cipher, size_t length,
                   const uint8_t tag[kTagBytes], uint8_t* plain) const {
   uint8_t j0[16] = {};
   std::memcpy(j0, nonce, 12);

@@ -7,6 +7,10 @@
 
 namespace skyaudio {
 
+// Alle Funktionen, die je Audio-Block laufen, liegen im IRAM (SKYAUDIO_HOT), auch die Verwaltung (Latenz,
+// Funkstufe, Zustand). Im Flash verdrängte sie der WLAN-Treiber ständig aus dem gemeinsamen Cache: gemessen
+// ~40 µs je Block für ein paar Zustandsprüfungen.
+
 namespace {
 
 constexpr float kSampleScale = 1.0f / 2147483648.0f;
@@ -24,24 +28,24 @@ void StreamLane::init(StereoFrame* ringStorage, uint32_t ringCapacity) {
   clock_.resetAll();
 }
 
-uint32_t StreamLane::maxLatencyMs() const {
+SKYAUDIO_HOT uint32_t StreamLane::maxLatencyMs() const {
   // Etwas Abstand zum Ringende, weil Sender paketweise und in Bursts liefern.
   // Ring in Frames: Bei 96 kHz reicht er nur halb so lange wie bei 48 kHz
   const uint64_t rate = std::max<uint32_t>(sourceRate(), 44100);
   return static_cast<uint32_t>(static_cast<uint64_t>(buffer_.capacity()) * 700 / rate);
 }
 
-uint32_t StreamLane::autoCeilingMs() const {
+SKYAUDIO_HOT uint32_t StreamLane::autoCeilingMs() const {
   return std::min(kAutoCeilingMs[priority_.load(std::memory_order_relaxed)], maxLatencyMs());
 }
 
-uint32_t StreamLane::targetFrames() const {
+SKYAUDIO_HOT uint32_t StreamLane::targetFrames() const {
   const uint32_t ms = autoLatency_.load(std::memory_order_relaxed) ? autoTargetMs_.load(std::memory_order_relaxed)
                                                                     : latencyMs_.load(std::memory_order_relaxed);
   return static_cast<uint32_t>(static_cast<uint64_t>(ms) * ratePlaying_ / 1000);
 }
 
-StreamLane::PacketResult StreamLane::onPacket(const uint8_t* data, size_t length, uint32_t nowMs) {
+SKYAUDIO_HOT StreamLane::PacketResult StreamLane::onPacket(const uint8_t* data, size_t length, uint32_t nowMs) {
   if (length < sizeof(PacketHeader)) {
     statMalformed_.fetch_add(1, std::memory_order_relaxed);
     return PacketResult::Ignored;
@@ -135,7 +139,7 @@ StreamLane::PacketResult StreamLane::onPacket(const uint8_t* data, size_t length
   return PacketResult::Accepted;
 }
 
-void StreamLane::noteGap(uint32_t start, uint32_t frames) {
+SKYAUDIO_HOT void StreamLane::noteGap(uint32_t start, uint32_t frames) {
   for (PendingNack& slot : nacks_) {
     if (slot.tries != 0) continue;
     slot = PendingNack{start, frames, 0, 1, true};
@@ -145,7 +149,7 @@ void StreamLane::noteGap(uint32_t start, uint32_t frames) {
   // Alle Plätze belegt: Das Netz verliert gerade sehr viel, dann hilft Nachfordern ohnehin wenig.
 }
 
-size_t StreamLane::collectNacks(NackRange* out, size_t max, uint32_t nowMs, uint32_t& senderId) {
+SKYAUDIO_HOT size_t StreamLane::collectNacks(NackRange* out, size_t max, uint32_t nowMs, uint32_t& senderId) {
   senderId = activeSender_;
   size_t count = 0;
   for (PendingNack& slot : nacks_) {
@@ -173,7 +177,7 @@ size_t StreamLane::collectNacks(NackRange* out, size_t max, uint32_t nowMs, uint
   return count;
 }
 
-void StreamLane::handleSessionChange() {
+SKYAUDIO_HOT void StreamLane::handleSessionChange() {
   const uint32_t requested = requestedEpoch_.load(std::memory_order_acquire);
   if (requested == ackEpoch_.load(std::memory_order_relaxed)) return;
 
@@ -211,7 +215,7 @@ void StreamLane::setParams(const DspParams& params) {
   paramsDirty_.store(true, std::memory_order_release);
 }
 
-void StreamLane::applyPendingParams() {
+SKYAUDIO_HOT void StreamLane::applyPendingParams() {
   if (paramsDirty_.load(std::memory_order_acquire)) {
     if (!paramsLock_.test_and_set(std::memory_order_acquire)) {
       params_ = pendingParams_;
@@ -253,7 +257,7 @@ void StreamLane::noteAutoIncident(uint32_t outageMs) {
 
 // Leer gelaufen: Kommen bald wieder Pakete, war es ein Aussetzer. Kommt lange nichts, pausiert der Sender nur
 // (unter Linux und Windows liefert das Abgreifen ohne laufenden Ton einfach nichts). Das ist kein Fehler.
-void StreamLane::resolveUnderrun(uint32_t blockFrames) {
+SKYAUDIO_HOT void StreamLane::resolveUnderrun(uint32_t blockFrames) {
   if (!underrunPending_) return;
   if (buffer_.fill() > 0) {
     underrunPending_ = false;
@@ -267,7 +271,7 @@ void StreamLane::resolveUnderrun(uint32_t blockFrames) {
   if (outageFrames_ > kOutageLimitMs * ratePlaying_ / 1000) underrunPending_ = false;
 }
 
-void StreamLane::updateAutoLatency(StreamState state, uint32_t blockFrames) {
+SKYAUDIO_HOT void StreamLane::updateAutoLatency(StreamState state, uint32_t blockFrames) {
   // Immer mitlesen, damit beim Einschalten keine alten verspäteten Pakete als neue Störung zählen.
   const uint32_t late = statLate_.load(std::memory_order_relaxed);
   const bool latePacket = late != seenLate_;
@@ -352,7 +356,7 @@ void StreamLane::setLinkRssi(int rssiDbm) {
 }
 
 // Funkstufe aus Signalstärke und Aussetzern der letzten Zeit. Ohne Signalstärke (Simulator) zählen nur Aussetzer.
-void StreamLane::updateLinkLevel(uint32_t blockFrames) {
+SKYAUDIO_HOT void StreamLane::updateLinkLevel(uint32_t blockFrames) {
   if (framesSinceIncident_ < UINT32_MAX - blockFrames) framesSinceIncident_ += blockFrames;
   if (framesSinceIncident_ > kRecentIncidentS * ratePlaying_) recentIncidents_ = 0;
 
@@ -382,7 +386,7 @@ void StreamLane::skipFrames(uint32_t frames) {
 // Pufferstand gegen das Ziel prüfen. Kommen nach einem Funkstau alle gestauten Pakete auf einmal, steht der
 // Puffer weit über dem Ziel, und der Regler hält diesen Stand sonst als neuen Sollwert fest. Gekürzt wird
 // nur so weit, dass der Tiefststand der letzten Sekunden noch über der Reserve bleibt.
-void StreamLane::correctExcessFill(StreamState state, uint32_t blockFrames) {
+SKYAUDIO_HOT void StreamLane::correctExcessFill(StreamState state, uint32_t blockFrames) {
   if (state != StreamState::Playing || !clock_.steady()) {
     excessWindowFrames_ = 0;
     excessMinFill_ = UINT32_MAX;
@@ -403,7 +407,7 @@ void StreamLane::correctExcessFill(StreamState state, uint32_t blockFrames) {
   excessMinFill_ = UINT32_MAX;
 }
 
-void StreamLane::updatePlaybackState(uint32_t nowMs, uint32_t blockFrames) {
+SKYAUDIO_HOT void StreamLane::updatePlaybackState(uint32_t nowMs, uint32_t blockFrames) {
   // Zuerst: Beide können das Ziel ändern, und das Neupuffern unten soll schon das neue Ziel verwenden.
   resolveUnderrun(blockFrames);
   updateLinkLevel(blockFrames);
@@ -507,10 +511,22 @@ SKYAUDIO_HOT void StreamLane::pullFrame(float& left, float& right) {
   heldRight_ = newRight;
 }
 
+#if defined(ESP_PLATFORM) && defined(SKYAUDIO_TASK_STATS)
+#include <esp_timer.h>
+// Messfassung: µs in der Verwaltung je Block, im Resampler (mit Puffer-Lesen) und in ruhenden Spuren
+std::atomic<uint32_t> gProfLaneAdmin{0}, gProfLaneResample{0}, gProfLaneIdle{0};
+#endif
+
 SKYAUDIO_HOT void StreamLane::renderLane(float* out, uint32_t frames, uint32_t nowMs, uint32_t outRate) {
+#if defined(ESP_PLATFORM) && defined(SKYAUDIO_TASK_STATS)
+  const int64_t profStart = esp_timer_get_time();
+#endif
   handleSessionChange();
   applyPendingParams();
   updatePlaybackState(nowMs, frames);
+#if defined(ESP_PLATFORM) && defined(SKYAUDIO_TASK_STATS)
+  const int64_t profAdmin = esp_timer_get_time();
+#endif
 
   const StreamState state = state_.load(std::memory_order_relaxed);
 
@@ -518,6 +534,9 @@ SKYAUDIO_HOT void StreamLane::renderLane(float* out, uint32_t frames, uint32_t n
   if (state == StreamState::Idle && streamGain_ <= 0.f) {
     std::memset(out, 0, frames * 2 * sizeof(float));
     level_.store(0.f, std::memory_order_relaxed);
+#if defined(ESP_PLATFORM) && defined(SKYAUDIO_TASK_STATS)
+    gProfLaneIdle.fetch_add(static_cast<uint32_t>(esp_timer_get_time() - profStart), std::memory_order_relaxed);
+#endif
     return;
   }
 
@@ -529,6 +548,11 @@ SKYAUDIO_HOT void StreamLane::renderLane(float* out, uint32_t frames, uint32_t n
     ratio = clock_.update(buffer_.fill(), frames, outRate) * rateRatio;
   }
   resampler_.process(out, frames, ratio, [this](float& left, float& right) { pullFrame(left, right); });
+#if defined(ESP_PLATFORM) && defined(SKYAUDIO_TASK_STATS)
+  const int64_t profResampled = esp_timer_get_time();
+  gProfLaneAdmin.fetch_add(static_cast<uint32_t>(profAdmin - profStart), std::memory_order_relaxed);
+  gProfLaneResample.fetch_add(static_cast<uint32_t>(profResampled - profAdmin), std::memory_order_relaxed);
+#endif
 
   // Ein-/Ausblenden, wenn der Stream beginnt oder der Puffer leerläuft.
   const float targetGain = state_.load(std::memory_order_relaxed) == StreamState::Playing ? 1.f : 0.f;

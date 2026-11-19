@@ -16,6 +16,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -86,6 +87,8 @@ int main(int argc, char** argv) {
 
   ClockSync clock;
   SyncLane lane;
+  RoomGapTracker gaps;  // Nachforderung wie im ESP-Folger (prüft so den Leiter-Teil auf echter Hardware)
+  const bool useNack = std::getenv("NO_NACK") == nullptr;
   std::vector<StereoFrame> ring(1 << 15);
   lane.init(ring.data(), static_cast<uint32_t>(ring.size()));
 
@@ -164,6 +167,7 @@ int main(int argc, char** argv) {
           windowMargins.push_back(margins.back());
         }
         lane.onPacket(header, pcm.data(), pcm.size(), nowMs);
+        gaps.onPacket(header.frameIndex, static_cast<uint32_t>(pcm.size() / 6), header.sampleRate, nowMs);
       }
     }
     if (arrived - start >= nextReport) {
@@ -177,6 +181,19 @@ int main(int argc, char** argv) {
       windowMargins.clear();
       windowRtts.clear();
       nextReport += 5000000;
+    }
+    if (haveLeader && useNack) {
+      RoomNackPacket nack = {};
+      nack.count = static_cast<uint8_t>(gaps.collect(nack.ranges, kMaxNackRanges, nowMs,
+                                                     [&](uint32_t start, uint32_t frames) { return lane.missing(start, frames); }));
+      if (nack.count > 0) {
+        nack.magic = kMagicRoomNack;
+        nack.version = kProtocolVersion;
+        nack.groupId = groupId;
+        sockaddr_in target = leader;
+        target.sin_port = htons(7356);
+        sendto(fd, &nack, sizeof(nack), 0, reinterpret_cast<sockaddr*>(&target), sizeof(target));
+      }
     }
     // Uhrabgleich viermal je Sekunde, wie der ESP
     if (haveLeader && arrived >= nextTime) {
@@ -204,6 +221,7 @@ int main(int argc, char** argv) {
                                  percentile(rtts, 0), percentile(rtts, 0.5), clock.driftPpm());
   if (!margins.empty()) std::printf("Reserve bis zum Spielzeitpunkt: min %.1f / Median %.1f / 5 %% %.1f ms\n", percentile(margins, 0),
                                     percentile(margins, 0.5), percentile(margins, 0.05));
+  std::printf("Nachforderung %s: Lücken %u\n", useNack ? "an" : "aus", gaps.requested());
   std::printf("Folger: eingerastet %s, Abweichung (letzte 10 s) Median %.2f ms, 95 %% %.2f ms, neu eingerastet %u×, verdeckt %u Frames\n",
               lane.locked() ? "ja" : "nein", percentile(errors, 0.5), std::max(std::fabs(percentile(errors, 0.05)), std::fabs(percentile(errors, 0.95))),
               lane.relocks(), lane.concealed());

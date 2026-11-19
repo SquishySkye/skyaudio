@@ -73,7 +73,12 @@ Haupttreiber war nicht der Resampler, sondern der Taktregler: Der Sägezahn des 
 Damit liegt die Software deutlich unter dem DAC (PCM5102A: THD+N −93 dB, Dynamik 112 dB). Der Folger mehrerer
 Räume regelt jetzt mit gefilterter Abweichung (zwei Stufen à 0,3 s, Nachziehen in 2 s) und ist ohne Paketverlust
 so gut wie der Leiter (Simulation 92,8 dB, Grenze dort der 16-Bit-Testsender). Rechenzeit bei 96 kHz: Ton-Task
-~61 % von Kern 1.
+~35 % von Kern 1 (vorher 61–66 %: Resampler 16 statt 32 Stützstellen bei gleicher Qualität, Blöcke 1 ms statt
+0,5 ms, alle Funktionen je Block und je Paket im IRAM statt im Flash; Verwaltung je Block 40 → 3,5 µs).
+
+Grenze: Hi-Res als Leiter mehrerer Räume. Bei 96 kHz/24 Bit gehen 4,6 Mbit/s vom Sender herein und noch einmal
+so viel an jeden Folger hinaus; im Test war Kern 0 (Funk, lwIP) damit überlastet (Weboberfläche 40 s ohne Antwort,
+eigener Ton mit Lücken). Für mehrere Räume 48 kHz verwenden.
 
 Auf dem ESP32-S3 rechnet AES-GCM in Software (`core/aes_gcm`), nicht in der AES-Hardware: Deren DMA-Weg blieb unter
 Last (Leiter mehrerer Räume) endlos hängen, der Task-Watchdog startete das Gerät neu. Das Paketformat ist unverändert.
@@ -165,6 +170,12 @@ den nur der Raum-Task benutzt.
   200 Frames S24 (4,2 ms, 240 Pakete/s; verschlüsselt, wenn Flags & 1: danach Nonce 12 + Chiffrat + Prüfsumme 16,
   Kopf ist AAD). Frame `Frame` erklingt in allen Räumen zur Leiterzeit `Spielzeit` (= Mischzeitpunkt +
   Gruppenverzögerung). Pakete, die weniger als 25 ms vor ihrer Spielzeit verschickt würden, verwirft der Leiter.
+
+- **SKYL** Nachforderung, Folger → Leiter: `[SKYL][u8 Version][u8 Anzahl][u16][u32 Gruppe][8 × (u32 Start-Frame, u32 Frames)]`.
+  Der Folger meldet eine Lücke 15 ms nach dem Erkennen (vertauschte Pakete lösen so keine aus) und noch zweimal
+  alle 25 ms, solange sie fehlt. Der Leiter schickt die Pakete aus seinem Ring (128 × 4,2 ms ≈ 0,5 s) neu
+  verschlüsselt an diesen Folger, nur an Mitglieder, höchstens 48 je 100 ms. Simulation mit 3 % Verlust: ohne
+  Nachforderung SINAD 14 dB beim Folger, mit 92,8 dB = wie der Leiter, 0 überbrückte Frames.
 
 ### Verschlüsselung der Räume
 

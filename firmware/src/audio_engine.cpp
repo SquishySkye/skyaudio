@@ -11,7 +11,11 @@ namespace skyaudio {
 
 namespace {
 
-constexpr uint32_t kRenderFrames = 48;      // 1 ms je Block
+constexpr uint32_t kRenderFrames = 48;      // 1 ms je Block bei 48 kHz
+// Bei Hi-Res (88,2/96 kHz) doppelt so große Blöcke, also wieder ~1 ms: Jeder Block kostet feste Verwaltung
+// (gemessen ~25 µs je Spur und Block), mit 0,5-ms-Blöcken fiel sie doppelt so oft an.
+constexpr uint32_t kRenderFramesHiRes = 96;
+inline uint32_t renderFramesFor(uint32_t rate) { return rate > 48000 ? kRenderFramesHiRes : kRenderFrames; }
 constexpr uint32_t kDmaFrames = 48;
 constexpr uint32_t kDmaDescriptors = 3;     // 3 ms im Ausgang: Jede Millisekunde hier ist feste Latenz
 constexpr uint32_t kRingFramesPsram = 1u << 16;     // 1,36 s bei 48 kHz, 512 KB
@@ -314,8 +318,8 @@ void AudioEngine::sendPauseRequests(int socketFd) {
 }
 
 void AudioEngine::audioTask() {
-  static float floatBlock[kRenderFrames * 2];
-  static int32_t outputBlock[kRenderFrames * 2];
+  static float floatBlock[kRenderFramesHiRes * 2];
+  static int32_t outputBlock[kRenderFramesHiRes * 2];
   uint32_t runningRate = core_.outputRate();
   StreamState lastState = StreamState::Idle;
   const auto channel = static_cast<i2s_chan_handle_t>(txChannel_);
@@ -326,7 +330,8 @@ void AudioEngine::audioTask() {
     const int64_t workStart = esp_timer_get_time();
     // Wann dieser Block zu hören ist: jetzt plus die Blöcke, die schon im DMA-Puffer warten. Auf allen ESPs gleich,
     // darum genügt der Näherungswert für mehrere Räume.
-    core_.render(floatBlock, kRenderFrames, millis(),
+    const uint32_t blockFrames = renderFramesFor(runningRate);
+    core_.render(floatBlock, blockFrames, millis(),
                  esp_timer_get_time() + static_cast<int64_t>(kDmaDescriptors * kDmaFrames) * 1000000 / runningRate);
 
     // Sender mit anderer Abtastrate: Takt umstellen. Das Signal ist in dem Moment ohnehin ausgeblendet.
@@ -336,11 +341,11 @@ void AudioEngine::audioTask() {
       runningRate = wantedRate;
     }
 
-    for (uint32_t i = 0; i < kRenderFrames * 2; ++i) {
+    for (uint32_t i = 0; i < blockFrames * 2; ++i) {
       outputBlock[i] = static_cast<int32_t>(floatBlock[i] * kOutputScale);
     }
 
-    const float budgetUs = kRenderFrames * 1e6f / static_cast<float>(runningRate);
+    const float budgetUs = blockFrames * 1e6f / static_cast<float>(runningRate);
     const float load = static_cast<float>(esp_timer_get_time() - workStart) / budgetUs * 100.f;
     smoothedLoad += 0.01f * (load - smoothedLoad);  // ~0,1 s Glättung bei 1-ms-Blöcken
     dspLoad_.store(smoothedLoad, std::memory_order_relaxed);
@@ -348,7 +353,7 @@ void AudioEngine::audioTask() {
 
     // Blockiert, bis im DMA-Puffer Platz ist. Dieser Aufruf gibt den Takt der ganzen Schleife vor.
     size_t written = 0;
-    i2s_channel_write(channel, outputBlock, sizeof(outputBlock), &written, portMAX_DELAY);
+    i2s_channel_write(channel, outputBlock, blockFrames * 2 * sizeof(int32_t), &written, portMAX_DELAY);
 
     // Optionaler Mute-Pin: Der DAC ist während der Ruhe stumm, damit nichts rauscht oder knackt.
     if (pins_.mute >= 0) {

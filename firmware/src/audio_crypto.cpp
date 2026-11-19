@@ -1,5 +1,6 @@
 #include "audio_crypto.h"
 
+#include <esp_attr.h>
 #include <esp_random.h>
 
 #include "core/chachapoly.h"
@@ -56,7 +57,7 @@ void AudioCrypto::setPassphrase(const String& passphrase) {
   mbedtls_platform_zeroize(roomKey, sizeof(roomKey));
 }
 
-bool AudioCrypto::acceptCounter(uint32_t senderId, uint64_t session, uint32_t counter) {
+IRAM_ATTR bool AudioCrypto::acceptCounter(uint32_t senderId, uint64_t session, uint32_t counter) {
   // Fenster dieses Streams suchen (Sender + Zufallsteil der Nonce); neu: den am längsten unbenutzten ersetzen.
   ReplayWindow* window = nullptr;
   ReplayWindow* oldest = &windows_[0];
@@ -151,7 +152,7 @@ AudioCrypto::Result AudioCrypto::openRoom(const uint8_t* packet, size_t length, 
   return fresh ? Result::Ok : Result::Duplicate;
 }
 
-AudioCrypto::Result AudioCrypto::open(const uint8_t* packet, size_t length, uint8_t* out, size_t& outLength) {
+IRAM_ATTR AudioCrypto::Result AudioCrypto::open(const uint8_t* packet, size_t length, uint8_t* out, size_t& outLength) {
   constexpr size_t kHeader = sizeof(PacketHeader);
   if (length < kHeader + kCryptoOverhead) return Result::Rejected;
   const size_t cipherLength = length - kHeader - kCryptoOverhead;

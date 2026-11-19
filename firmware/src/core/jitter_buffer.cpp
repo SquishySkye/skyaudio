@@ -1,5 +1,7 @@
 #include "jitter_buffer.h"
 
+#include "hot_path.h"  // Schreiben läuft für jedes Paket auf Kern 0 (Netzwerk-Task), Cache dort umkämpft
+
 namespace skyaudio {
 
 namespace {
@@ -40,7 +42,7 @@ void JitterBuffer::clear(uint32_t startIndex) {
   writeHigh_.store(startIndex, std::memory_order_release);
 }
 
-JitterBuffer::WriteResult JitterBuffer::write(uint32_t frameIndex, const uint8_t* pcm,
+SKYAUDIO_HOT JitterBuffer::WriteResult JitterBuffer::write(uint32_t frameIndex, const uint8_t* pcm,
                                               uint32_t frames, SampleFormat format,
                                               uint8_t channels) {
   const size_t sampleBytes = bytesPerSample(format);
@@ -73,18 +75,6 @@ JitterBuffer::WriteResult JitterBuffer::write(uint32_t frameIndex, const uint8_t
   return WriteResult::Stored;
 }
 
-bool JitterBuffer::take(StereoFrame& frame) {
-  const uint32_t pos = read_.load(std::memory_order_relaxed);
-  StereoFrame& slot = ring_[pos & mask_];
-  const bool present = slot.left != kEmpty;
-  if (present) {
-    frame = slot;
-    slot.left = kEmpty;
-  }
-  read_.store(pos + 1, std::memory_order_relaxed);
-  return present;
-}
-
 void JitterBuffer::skipTo(uint32_t newRead) {
   uint32_t pos = read_.load(std::memory_order_relaxed);
   // Mehr als einen Ringumlauf muss nie freigegeben werden.
@@ -94,7 +84,7 @@ void JitterBuffer::skipTo(uint32_t newRead) {
   read_.store(newRead, std::memory_order_relaxed);
 }
 
-bool JitterBuffer::missingAny(uint32_t start, uint32_t frames) const {
+SKYAUDIO_HOT bool JitterBuffer::missingAny(uint32_t start, uint32_t frames) const {
   const uint32_t readPos = read_.load(std::memory_order_relaxed);
   for (uint32_t i = 0; i < frames; ++i) {
     const uint32_t index = start + i;
@@ -104,7 +94,7 @@ bool JitterBuffer::missingAny(uint32_t start, uint32_t frames) const {
   return false;
 }
 
-void JitterBuffer::skipLeadingGap() {
+SKYAUDIO_HOT void JitterBuffer::skipLeadingGap() {
   uint32_t pos = read_.load(std::memory_order_relaxed);
   const uint32_t high = writeHigh();
   while (static_cast<int32_t>(high - pos) > 0 && ring_[pos & mask_].left == kEmpty) ++pos;

@@ -364,6 +364,51 @@ void RoomTap::restartAudio() {
   fill_ = 0;
 }
 
+bool RoomTap::copyPacketWith(uint32_t frame, uint8_t* out) const {
+  const uint32_t head = head_.load(std::memory_order_acquire);
+  const uint32_t available = slots_ < head ? slots_ - 1 : head;  // fertige Pakete; das in Arbeit (head) nie
+  for (uint32_t back = 1; back <= available; ++back) {
+    const uint32_t number = head - back;
+    const uint8_t* slot = packets_ + static_cast<size_t>(number % slots_) * kRoomPacketBytes;
+    RoomAudioHeader header;
+    std::memcpy(&header, slot, sizeof(header));
+    const int32_t offset = static_cast<int32_t>(frame - header.frameIndex);
+    if (offset < 0 || offset >= static_cast<int32_t>(kRoomFramesPerPacket)) continue;
+    std::memcpy(out, slot, kRoomPacketBytes);
+    // Inzwischen überschrieben? Der Audio-Task schreibt nur in den Platz von head; reicht der Abstand nicht
+    // mehr, könnte die Kopie halb neu sein: dann lieber verwerfen.
+    const uint32_t nowHead = head_.load(std::memory_order_acquire);
+    if (nowHead - number >= slots_) return false;
+    std::memcpy(&header, out, sizeof(header));
+    return static_cast<int32_t>(frame - header.frameIndex) >= 0 &&
+           static_cast<int32_t>(frame - header.frameIndex) < static_cast<int32_t>(kRoomFramesPerPacket);
+  }
+  return false;
+}
+
+void RoomGapTracker::onPacket(uint32_t frameIndex, uint32_t frames, uint32_t sampleRate, uint32_t nowMs) {
+  const uint32_t end = frameIndex + frames;
+  if (!haveExpected_) {
+    expected_ = end;
+    haveExpected_ = true;
+    return;
+  }
+  const int32_t gap = static_cast<int32_t>(frameIndex - expected_);
+  if (gap > 0 && gap < static_cast<int32_t>(sampleRate)) {
+    // Neue Lücke [expected_, frameIndex): merken (in Paketgröße zerlegt passt immer, eine Lücke reicht aber)
+    if (count_ < kMaxGaps) {
+      gaps_[count_++] = Gap{expected_, static_cast<uint32_t>(gap), nowMs, 0, 0};
+      ++requested_;
+    }
+  } else if (gap >= static_cast<int32_t>(sampleRate) || gap < -static_cast<int32_t>(sampleRate)) {
+    count_ = 0;  // Sprung (Leiter neu gestartet): alte Lücken gelten nicht mehr
+  }
+  if (static_cast<int32_t>(end - expected_) > 0 || gap >= static_cast<int32_t>(sampleRate) ||
+      gap < -static_cast<int32_t>(sampleRate)) {
+    expected_ = end;
+  }
+}
+
 bool RoomTap::takePacket(const uint8_t*& data, size_t& length) {
   // Das zuletzt geholte Paket erst jetzt freigeben: Bis hierher hat der Netzwerk-Task es noch verschickt.
   if (pendingTake_) {

@@ -48,7 +48,7 @@ void AudioCore::init(StereoFrame* const* rings, uint32_t ringCapacity, int lanes
 
 // --- Netzwerk-Task ---
 
-int AudioCore::findLane(uint32_t senderId, uint32_t nowMs) {
+SKYAUDIO_HOT int AudioCore::findLane(uint32_t senderId, uint32_t nowMs) {
   // 1. Der Sender hat schon eine Spur.
   for (int i = 0; i < laneCount_; ++i) {
     if (lanes_[i].owner() == senderId) return i;
@@ -69,7 +69,7 @@ int AudioCore::findLane(uint32_t senderId, uint32_t nowMs) {
   return best;
 }
 
-AudioCore::PacketResult AudioCore::onPacket(const uint8_t* data, size_t length, uint32_t nowMs) {
+SKYAUDIO_HOT AudioCore::PacketResult AudioCore::onPacket(const uint8_t* data, size_t length, uint32_t nowMs) {
   if (length < sizeof(PacketHeader)) {
     statMalformed_.fetch_add(1, std::memory_order_relaxed);
     return PacketResult::Ignored;
@@ -144,7 +144,7 @@ bool AudioCore::identityOf(uint32_t senderId, uint64_t& deviceId, char* name) co
   return false;
 }
 
-size_t AudioCore::collectNacks(int lane, NackRange* out, size_t max, uint32_t nowMs, uint32_t& senderId) {
+SKYAUDIO_HOT size_t AudioCore::collectNacks(int lane, NackRange* out, size_t max, uint32_t nowMs, uint32_t& senderId) {
   if (lane < 0 || lane >= laneCount_) {
     senderId = 0;
     return 0;
@@ -177,7 +177,7 @@ void AudioCore::setLinkRssi(int rssiDbm) {
   for (int i = 0; i < laneCount_; ++i) lanes_[i].setLinkRssi(rssiDbm);
 }
 
-void AudioCore::applyPendingParams() {
+SKYAUDIO_HOT void AudioCore::applyPendingParams() {
   if (paramsDirty_.load(std::memory_order_acquire) && !paramsLock_.test_and_set(std::memory_order_acquire)) {
     params_ = pendingParams_;
     paramsDirty_.store(false, std::memory_order_relaxed);
@@ -205,7 +205,7 @@ float AudioCore::deviceVolume(uint64_t deviceId) const {
 // --- Audio-Task ---
 
 // Entscheidet je Spur die Zielverstärkung: wer Vorrang hat, wer leiser, stumm oder pausiert wird.
-void AudioCore::updatePolicy(uint32_t nowMs, float* targets) {
+SKYAUDIO_HOT void AudioCore::updatePolicy(uint32_t nowMs, float* targets) {
   uint64_t deviceIds[kMaxLanes] = {};
   bool candidate[kMaxLanes] = {};
 
@@ -388,6 +388,17 @@ SKYAUDIO_HOT void AudioCore::applyOutputStage(float* out, uint32_t frames) {
   peakRight_.store(std::max(peakRight, peakRight_.load(std::memory_order_relaxed) * 0.95f), std::memory_order_relaxed);
 }
 
+#if defined(ESP_PLATFORM) && defined(SKYAUDIO_TASK_STATS)
+// Messfassung: Rechenzeit je Abschnitt von render() in µs, aufsummiert (Ausgabe in roomStatusJson)
+#include <esp_timer.h>
+std::atomic<uint32_t> gProfLanes{0}, gProfMix{0}, gProfOutput{0}, gProfCalls{0};
+#define SKY_PROF(name) const int64_t name = esp_timer_get_time()
+#define SKY_PROF_ADD(counter, from, to) counter.fetch_add(static_cast<uint32_t>((to) - (from)), std::memory_order_relaxed)
+#else
+#define SKY_PROF(name)
+#define SKY_PROF_ADD(counter, from, to)
+#endif
+
 SKYAUDIO_HOT void AudioCore::render(float* out, uint32_t frames, uint32_t nowMs, int64_t heardAtUs) {
   // Größere Blöcke (Tests) in Stücken: Die Zwischenablage je Spur ist kMaxBlockFrames groß.
   while (frames > kMaxBlockFrames) {
@@ -463,9 +474,17 @@ SKYAUDIO_HOT void AudioCore::render(float* out, uint32_t frames, uint32_t nowMs,
   const float step = 1.f / fadeFrames;
   bool anySound = false;
   int focus = leader_;
+  SKY_PROF(profStart);
+#if defined(ESP_PLATFORM) && defined(SKYAUDIO_TASK_STATS)
+  int64_t profLaneUs = 0;
+#endif
   for (int i = 0; i < laneCount_; ++i) {
     StreamLane& lane = lanes_[i];
+    SKY_PROF(laneStart);
     lane.renderLane(scratch_, frames, nowMs, ratePlaying_);
+#if defined(ESP_PLATFORM) && defined(SKYAUDIO_TASK_STATS)
+    profLaneUs += esp_timer_get_time() - laneStart;
+#endif
     float gain = mix_[i].gain;
     const float target = targets[i];
     if (lane.state() == StreamState::Idle && gain <= 0.f && target <= 0.f) continue;
@@ -503,8 +522,16 @@ SKYAUDIO_HOT void AudioCore::render(float* out, uint32_t frames, uint32_t nowMs,
 
   // Raumklang vor dem EQ: Der EQ gleicht danach den Kopfhörer selbst aus. Der Testton läuft bewusst ohne,
   // damit links und rechts eindeutig bleiben.
+  SKY_PROF(profMixed);
   surround_.process(out, frames, params_.surround);
   applyOutputStage(out, frames);
+#if defined(ESP_PLATFORM) && defined(SKYAUDIO_TASK_STATS)
+  const int64_t profEnd = esp_timer_get_time();
+  gProfLanes.fetch_add(static_cast<uint32_t>(profLaneUs), std::memory_order_relaxed);
+  SKY_PROF_ADD(gProfMix, profStart + profLaneUs, profMixed);
+  SKY_PROF_ADD(gProfOutput, profMixed, profEnd);
+  gProfCalls.fetch_add(1, std::memory_order_relaxed);
+#endif
 }
 
 // --- Abfragen ---

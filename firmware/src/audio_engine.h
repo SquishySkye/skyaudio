@@ -12,6 +12,7 @@
 
 #include "audio_crypto.h"
 #include "core/audio_core.h"
+#include "core/room_sync.h"
 #include "settings.h"
 
 namespace skyaudio {
@@ -89,6 +90,13 @@ class AudioEngine {
   int roomFd_ = -1;                  // eigener Socket der Räume (Port 7356), nur der Raum-Task benutzt ihn: lwIP
                                      // verträgt Senden und blockierendes Empfangen aus zwei Tasks nicht sicher
   std::atomic<bool> leaveRequested_{false};  // Weboberfläche: Gruppe verlassen (erledigt der Raum-Task)
+  // Nachforderung fehlender Raumpakete (nur der Raum-Task greift darauf zu)
+  RoomGapTracker roomGaps_;                   // Folger: Lücken im Strom des Leiters
+  uint32_t resendWindowMs_ = 0;               // Leiter: Begrenzung der Nachsendungen je 100 ms
+  uint32_t resendInWindow_ = 0;
+  std::atomic<uint32_t> roomResent_{0};       // Leiter: so viele Pakete nachgeschickt (Anzeige)
+  // Verschlüsselt (falls Passwort) und schickt ein Raum-Tonpaket aus dem Paketring an target.
+  bool sendRoomAudio(int fd, const uint8_t* data, size_t length, const sockaddr_in& target);
   void sendNacks(int socketFd);
   void sendPauseRequests(int socketFd);
 

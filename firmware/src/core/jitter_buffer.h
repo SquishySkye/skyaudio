@@ -42,7 +42,19 @@ class JitterBuffer {
                     uint8_t channels);
 
   // Entnimmt den Frame an der Leseposition. false = dieser Frame fehlt (Paket verloren).
-  bool take(StereoFrame& frame);
+  // Im Header (inline): Läuft für jeden Frame aus dem Resampler heraus. Als eigene Funktion in der .cpp lag sie
+  // im Flash und wurde nie eingebettet; auf dem ESP kostete das spürbar Rechenzeit (Messfassung, audioUs).
+  bool take(StereoFrame& frame) {
+    const uint32_t pos = read_.load(std::memory_order_relaxed);
+    StereoFrame& slot = ring_[pos & mask_];
+    const bool present = slot.left != kEmpty;
+    if (present) {
+      frame = slot;
+      slot.left = kEmpty;
+    }
+    read_.store(pos + 1, std::memory_order_relaxed);
+    return present;
+  }
 
   // Überspringt Frames bis zur Position newRead und gibt ihre Plätze wieder frei.
   void skipTo(uint32_t newRead);

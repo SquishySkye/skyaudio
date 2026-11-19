@@ -7,6 +7,7 @@
 #include "audio_engine.h"
 #include "core/aes_gcm.h"
 #include "core/chachapoly.h"
+#include "core/resampler.h"
 
 #include <WiFi.h>
 #include <esp_timer.h>
@@ -175,6 +176,7 @@ bool AudioEngine::handleRoomPacket(int socketFd, const uint8_t* packet, size_t l
       if (core_.roomMode() != AudioCore::RoomMode::Follower || !sameHost(source, roomLeader_) || followGroupId_ != group.groupId) {
         log_i("Folge der Gruppe von %s", IPAddress(source.sin_addr.s_addr).toString().c_str());
       }
+      if (!sameHost(source, roomLeader_) || followGroupId_ != group.groupId) roomGaps_.reset();
       roomLeader_ = source;
       roomLeader_.sin_port = htons(kRoomPort);
       followGroupId_ = group.groupId;
@@ -209,17 +211,75 @@ bool AudioEngine::handleRoomPacket(int socketFd, const uint8_t* packet, size_t l
       return true;
     }
     core_.syncLane().onPacket(header, pcm, pcmLength, now);
+    const size_t frameBytes = bytesPerSample(static_cast<SampleFormat>(header.format)) * (header.channels ? header.channels : 2);
+    roomGaps_.onPacket(header.frameIndex, static_cast<uint32_t>(pcmLength / frameBytes), header.sampleRate, now);
+    return true;
+  }
+
+  // --- Leiter: Nachforderung eines Folgers ---
+  if (magic == kMagicRoomNack) {
+    if (core_.roomMode() != AudioCore::RoomMode::Leader || length < sizeof(RoomNackPacket)) return true;
+    RoomNackPacket nack;
+    std::memcpy(&nack, packet, sizeof(nack));
+    if (nack.groupId != roomGroupId_) return true;
+    bool member = false;
+    {
+      RoomGuard guard(roomMutex_);
+      for (const RoomMember& candidate : roomMembers_) member = member || sameHost(candidate.address, source);
+    }
+    if (!member) return true;  // nur Mitglieder dürfen nachfordern (sonst ließe sich der Leiter fluten)
+    // Höchstens 48 Nachsendungen je 100 ms (bei 240 Paketen/s ein großzügiger Puffer für echte Verluste)
+    if (now - resendWindowMs_ >= 100) {
+      resendWindowMs_ = now;
+      resendInWindow_ = 0;
+    }
+    static uint8_t copy[RoomTap::kRoomPacketBytes];
+    sockaddr_in target = source;
+    target.sin_port = htons(kRoomPort);
+    for (uint8_t i = 0; i < nack.count && i < kMaxNackRanges; ++i) {
+      const NackRange range = nack.ranges[i];
+      const uint32_t frames = std::min<uint32_t>(range.frames, 8 * kRoomFramesPerPacket);
+      for (uint32_t f = range.start; static_cast<int32_t>(f - (range.start + frames)) < 0 && resendInWindow_ < 48;) {
+        if (!core_.roomTap().copyPacketWith(f, copy)) break;  // schon zu alt
+        RoomAudioHeader header;
+        std::memcpy(&header, copy, sizeof(header));
+        if (header.playAtUs - esp_timer_get_time() >= kRoomMinLeadUs && sendRoomAudio(socketFd, copy, sizeof(copy), target)) {
+          roomResent_.fetch_add(1, std::memory_order_relaxed);
+          ++resendInWindow_;
+        }
+        f = header.frameIndex + kRoomFramesPerPacket;
+      }
+    }
     return true;
   }
   return false;
 }
 
+bool AudioEngine::sendRoomAudio(int fd, const uint8_t* data, size_t length, const sockaddr_in& target) {
+  // Ton liegt im PSRAM; vor dem Verschlüsseln in den schnelleren internen Speicher kopieren
+  static uint8_t plain[RoomTap::kRoomPacketBytes];
+  static uint8_t sealed[RoomTap::kRoomPacketBytes + kCryptoOverhead];
+  const uint8_t* wire = data;
+  size_t wireLength = length;
+  if (crypto_.required()) {
+    // Kopf lesbar und geprüft, Ton verschlüsselt; Kennzeichen vorher setzen (gehört zur Prüfsumme)
+    RoomAudioHeader header;
+    std::memcpy(&header, data, sizeof(header));
+    header.flags |= kRoomFlagSealed;
+    std::memcpy(plain, data + sizeof(header), length - sizeof(header));
+    if (!crypto_.sealRoom(reinterpret_cast<const uint8_t*>(&header), sizeof(header), plain, length - sizeof(header),
+                          sealed, wireLength)) {
+      return false;
+    }
+    wire = sealed;
+  }
+  // MSG_DONTWAIT: Ist der Funkpuffer voll, fällt dieses Paket weg (der Folger fordert es nach)
+  return sendto(fd, wire, wireLength, MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&target), sizeof(target)) >= 0;
+}
+
 void AudioEngine::roomTaskEntry(void* self) { static_cast<AudioEngine*>(self)->roomTask(); }
 
 void AudioEngine::roomTask() {
-  static uint8_t sealed[RoomTap::kRoomPacketBytes + kCryptoOverhead];
-  // Ton liegt im PSRAM; vor dem Verschlüsseln in den schnelleren internen Speicher kopieren
-  static uint8_t plain[RoomTap::kRoomPacketBytes];
   static uint8_t incoming[kMaxPacketBytes + 1];
   // Eigener Socket: Empfang mit 1 ms Zeitlimit ersetzt das Warten, dazwischen wird gesendet.
   const int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
@@ -284,22 +344,9 @@ void AudioEngine::roomTask() {
           --sent;  // zählt nicht zum Stück-Limit, kostet ja kaum Zeit
           continue;
         }
-        if (crypto_.required()) {
-          // Kopf lesbar und geprüft, Ton verschlüsselt; Kennzeichen vorher setzen (gehört zur Prüfsumme)
-          RoomAudioHeader header;
-          std::memcpy(&header, data, sizeof(header));
-          header.flags |= kRoomFlagSealed;
-          std::memcpy(plain, data + sizeof(header), length - sizeof(header));
-          if (!crypto_.sealRoom(reinterpret_cast<const uint8_t*>(&header), sizeof(header), plain,
-                                length - sizeof(header), sealed, wireLength)) {
-            continue;
-          }
-          wire = sealed;
-        }
-        for (const sockaddr_in& target : targets) {
-          // MSG_DONTWAIT: Ist der Funkpuffer voll, fällt dieses Paket weg (der Folger überbrückt es)
-          sendto(fd, wire, wireLength, MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&target), sizeof(target));
-        }
+        // Je Ziel einzeln verschlüsselt: ChaCha kostet ~0,35 ms je Paket, bei mehreren Räumen ließe sich das
+        // teilen, die Nonce darf sich aber je Paket nicht wiederholen; so bleibt es einfach und sicher.
+        for (const sockaddr_in& target : targets) sendRoomAudio(fd, wire, wireLength, target);
       }
       if (now - lastInvite >= kInviteIntervalMs) {
         lastInvite = now;
@@ -318,6 +365,17 @@ void AudioEngine::roomTask() {
         log_i("Leiter meldet sich nicht mehr: wieder allein");
         core_.setRoomMode(AudioCore::RoomMode::Solo);
         continue;
+      }
+      // Fehlende Pakete beim Leiter nachfordern (siehe RoomGapTracker)
+      RoomNackPacket nack = {};
+      nack.count = static_cast<uint8_t>(roomGaps_.collect(nack.ranges, kMaxNackRanges, now, [this](uint32_t start, uint32_t frames) {
+        return core_.syncLane().missing(start, frames);
+      }));
+      if (nack.count > 0) {
+        nack.magic = kMagicRoomNack;
+        nack.version = kProtocolVersion;
+        nack.groupId = groupId;
+        sendto(fd, &nack, sizeof(nack), MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&leader), sizeof(leader));
       }
       if (now - lastTime >= kTimeIntervalMs) {
         lastTime = now;
@@ -384,7 +442,18 @@ void AudioEngine::roomStatusJson(JsonObject root) {
         chachaPolySeal(key, nonce, data, 20, data, sizeof(data), out, tag);
         bestChacha = std::min(bestChacha, esp_timer_get_time() - t);
       }
+      // Resampler allein: 960 Frames bei Verhältnis knapp über 1, beste von 5 Läufen, in ns je Frame
+      static SincResampler resampler;
+      static float resampled[960 * 2];
+      int64_t bestResampler = INT64_MAX;
+      for (int run = 0; run < 5; ++run) {
+        float value = 0.f;
+        const int64_t t = esp_timer_get_time();
+        resampler.process(resampled, 960, 1.0001, [&](float& l, float& r) { l = r = (value += 0.001f); });
+        bestResampler = std::min(bestResampler, esp_timer_get_time() - t);
+      }
       JsonObject bench = root["bench"].to<JsonObject>();
+      bench["resamplerNsPerFrame"] = static_cast<int32_t>(bestResampler * 1000 / 960);
       bench["cpuMhz"] = getCpuFrequencyMhz();
       bench["gcm1kUs"] = bestGcm;
       bench["chacha1kUs"] = bestChacha;
@@ -395,8 +464,25 @@ void AudioEngine::roomStatusJson(JsonObject root) {
     net["open"] = packets ? gNetOpenUs.exchange(0) / packets : 0;
     net["core"] = packets ? gNetCoreUs.exchange(0) / packets : 0;
     net["after"] = packets ? gNetAfterUs.exchange(0) / packets : 0;
+    // Ton-Task: µs je Sekunde in den Abschnitten von render() (Spuren inkl. Resampler, Mischen, EQ/Ausgabe)
+    extern std::atomic<uint32_t> gProfLanes, gProfMix, gProfOutput, gProfCalls;
+    static int64_t lastProf = esp_timer_get_time();
+    const int64_t nowProf = esp_timer_get_time();
+    const double perSecond = 1e6 / static_cast<double>(std::max<int64_t>(1, nowProf - lastProf));
+    lastProf = nowProf;
+    JsonObject audio = root["audioUs"].to<JsonObject>();
+    audio["lanes"] = static_cast<uint32_t>(gProfLanes.exchange(0) * perSecond);
+    audio["mix"] = static_cast<uint32_t>(gProfMix.exchange(0) * perSecond);
+    audio["output"] = static_cast<uint32_t>(gProfOutput.exchange(0) * perSecond);
+    audio["calls"] = static_cast<uint32_t>(gProfCalls.exchange(0) * perSecond);
+    extern std::atomic<uint32_t> gProfLaneAdmin, gProfLaneResample, gProfLaneIdle;
+    audio["laneAdmin"] = static_cast<uint32_t>(gProfLaneAdmin.exchange(0) * perSecond);
+    audio["laneResample"] = static_cast<uint32_t>(gProfLaneResample.exchange(0) * perSecond);
+    audio["laneIdle"] = static_cast<uint32_t>(gProfLaneIdle.exchange(0) * perSecond);
   }
 #endif
+  root["resent"] = roomResent_.load(std::memory_order_relaxed);   // Leiter: nachgeschickte Pakete
+  root["gaps"] = roomGaps_.requested();                            // Folger: erkannte Lücken
   root["mode"] = mode == AudioCore::RoomMode::Leader ? "leader" : (mode == AudioCore::RoomMode::Follower ? "follower" : "solo");
   if (roomMutex_ == nullptr) return;
   RoomGuard guard(roomMutex_);
