@@ -3,6 +3,7 @@
 #include <ESPmDNS.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <esp_sleep.h>
 
 #include <algorithm>
 
@@ -20,6 +21,23 @@ constexpr uint16_t kDnsPort = 53;
 const IPAddress kApAddress(192, 168, 4, 1);
 const IPAddress kApNetmask(255, 255, 255, 0);
 
+}  // namespace
+
+namespace {
+// Letzter Router, im RTC-Speicher: überlebt den Tiefschlaf (nicht aber Stromausfall). Damit meldet sich der ESP
+// nach dem Aufwachen ohne Suchlauf an, und jedes Wachfenster bleibt kurz.
+struct LastLink {
+  char ssid[33];
+  uint8_t bssid[6];
+  int32_t channel;
+  bool valid;
+};
+RTC_DATA_ATTR LastLink lastLink = {};
+constexpr uint32_t kFastConnectTimeoutMs = 4000;
+
+bool fastReconnectPossible() {
+  return lastLink.valid && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER && lastLink.ssid[0] != 0;
+}
 }  // namespace
 
 void WifiManager::begin(SettingsStore& store, std::function<bool()> isStreaming) {
@@ -98,13 +116,18 @@ void WifiManager::buildCandidatesFromScan() {
   xSemaphoreGive(mutex_);
 }
 
-void WifiManager::connectTo(const SavedNetwork& network) {
+void WifiManager::connectTo(const SavedNetwork& network, int32_t channel, const uint8_t* bssid) {
   currentSsid_ = network.ssid;
   stateSinceMs_ = millis();
   WiFi.disconnect(false, false);
   // Kanalbreite gilt ab der nächsten Anmeldung, darum schon vor begin() setzen.
   esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
-  WiFi.begin(network.ssid.c_str(), network.password.c_str());
+  // Mit Kanal und Router-Adresse überspringt der Treiber die Suche über alle Kanäle: etwa 1 s statt 3–4 s.
+  WiFi.begin(network.ssid.c_str(), network.password.c_str(), channel, bssid);
+}
+
+bool WifiManager::hasHotspotClients() {
+  return hotspotRunning_ && WiFi.softAPgetStationNum() > 0;
 }
 
 void WifiManager::connectNext() {
@@ -202,6 +225,14 @@ void WifiManager::stopHotspot() {
 
 void WifiManager::onConnected() {
   applyRadioSettings();
+  fastAttempt_ = false;
+  // Für die schnelle Anmeldung nach dem nächsten Tiefschlaf merken (RTC-Speicher überlebt ihn)
+  strncpy(lastLink.ssid, currentSsid_.c_str(), sizeof(lastLink.ssid) - 1);
+  lastLink.ssid[sizeof(lastLink.ssid) - 1] = 0;
+  lastLink.channel = WiFi.channel();
+  const uint8_t* bssid = WiFi.BSSID();
+  if (bssid != nullptr) memcpy(lastLink.bssid, bssid, 6);
+  lastLink.valid = bssid != nullptr;
   WiFi.setAutoReconnect(true);
 
   // Aus dem Hotspot heraus verbunden: Hotspot erst später schließen, damit der Browser am
@@ -312,6 +343,19 @@ void WifiManager::loop() {
     case State::Start:
       if (forceAp || networkCount == 0) {
         startHotspot();
+      } else if (fastReconnectPossible()) {
+        // Aufgewacht aus dem Tiefschlaf: direkt beim zuletzt benutzten Router anmelden (Wachfenster kurz halten)
+        SavedNetwork network;
+        {
+          auto guard = store_->lock();
+          for (const SavedNetwork& saved : store_->settings().networks) {
+            if (saved.ssid == lastLink.ssid) network = saved;
+          }
+        }
+        fastAttempt_ = true;
+        connectTo(network, lastLink.channel, lastLink.bssid);
+        state_ = State::Connecting;
+        mode_ = Mode::Connecting;
       } else {
         startScan();
         state_ = State::Scanning;
@@ -332,6 +376,13 @@ void WifiManager::loop() {
     case State::Connecting:
       if (WiFi.status() == WL_CONNECTED) {
         onConnected();
+      } else if (fastAttempt_ && millis() - stateSinceMs_ > kFastConnectTimeoutMs) {
+        // Router hat Kanal gewechselt o. Ä.: doch normal suchen
+        fastAttempt_ = false;
+        lastLink.valid = false;
+        startScan();
+        state_ = State::Scanning;
+        stateSinceMs_ = millis();
       } else if (millis() - stateSinceMs_ > kConnectTimeoutMs) {
         xSemaphoreTake(mutex_, portMAX_DELAY);
         lastError_ = "Verbindung zu \"" + currentSsid_ + "\" fehlgeschlagen";

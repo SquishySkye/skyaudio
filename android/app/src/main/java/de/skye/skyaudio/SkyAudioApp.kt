@@ -19,6 +19,7 @@ import android.net.NetworkRequest
 class SkyAudioApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        AutoOffer.register(this)  // WLAN-Wechsel beobachten: Empfänger da → Freigabe-Fenster anbieten
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val wifiOnly = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)

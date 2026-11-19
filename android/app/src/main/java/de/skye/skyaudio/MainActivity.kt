@@ -95,6 +95,8 @@ class MainActivity : ComponentActivity() {
             var host by remember { mutableStateOf(preferences.getString("host", "") ?: "") }
             var mutePhone by remember { mutableStateOf(preferences.getBoolean("mutePhone", false)) }
             var volumeKeys by remember { mutableStateOf(volumeKeysEnabled()) }
+            var autoOffer by remember { mutableStateOf(AutoOffer.enabled(this@MainActivity)) }
+            var canPopUp by remember { mutableStateOf(AutoOffer.canPopUp(this@MainActivity)) }
             var pauseOnLoss by remember { mutableStateOf(preferences.getBoolean("pauseOnLoss", true)) }
             var status by remember { mutableStateOf<DeviceStatus?>(null) }
             val devices = remember { mutableStateListOf<FoundDevice>() }
@@ -160,6 +162,7 @@ class MainActivity : ComponentActivity() {
                     status = fresh
                     fresh?.let { RemoteVolume.applyFromDevice(it.volume) }
                     volumeKeys = volumeKeysEnabled()
+                    canPopUp = AutoOffer.canPopUp(this@MainActivity)  // nach der Rückkehr aus den Einstellungen
                     // Echo eines gerade gezogenen Reglers nicht übernehmen, sonst springt er zurück.
                     if (System.currentTimeMillis() - lastVolumeChange > VOLUME_ECHO_HOLD_MS) volumeDraft = null
                     delay(POLL_INTERVAL_MS)
@@ -182,6 +185,8 @@ class MainActivity : ComponentActivity() {
                         mutePhone = mutePhone,
                         pauseOnLoss = pauseOnLoss,
                         volumeKeys = volumeKeys,
+                        autoOffer = autoOffer,
+                        canPopUp = canPopUp,
                         hotspotPhase = hotspotPhase,
                         hotspotPassword = hotspotPassword,
                         audioKey = audioKey,
@@ -211,6 +216,15 @@ class MainActivity : ComponentActivity() {
                             preferences.edit().putBoolean("pauseOnLoss", value).apply()
                         },
                         onOpenWeb = { showWeb = true },
+                        onAutoOffer = { value ->
+                            autoOffer = value
+                            preferences.edit().putBoolean(AutoOffer.PREF_ENABLED, value).apply()
+                        },
+                        onAllowPopUp = {
+                            // Android-Seite "Über anderen Apps einblenden" direkt für SkyAudio
+                            startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                android.net.Uri.parse("package:$packageName")))
+                        },
                         onVolumeKeys = {
                             // Direkt in die Bedienungshilfen; dort "Lautstärketasten für SkyAudio" einschalten
                             startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))

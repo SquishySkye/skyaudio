@@ -137,6 +137,7 @@ bool WebServer::checkPostGuard(httpd_req_t* request) {
 // --- Seiten ---
 
 esp_err_t WebServer::handleIndex(httpd_req_t* request) {
+  lastUiMs_ = millis();  // Bedienung: wach bleiben (siehe uiActive)
   if (!checkAuthorized(request)) return ESP_OK;
   httpd_resp_set_type(request, "text/html; charset=utf-8");
   httpd_resp_set_hdr(request, "Content-Encoding", "gzip");
@@ -302,6 +303,7 @@ void WebServer::pushDspToAudio() {
 }
 
 esp_err_t WebServer::handlePostConfig(httpd_req_t* request) {
+  lastUiMs_ = millis();  // Bedienung: wach bleiben (siehe uiActive)
   if (!checkAuthorized(request) || !checkPostGuard(request)) return ESP_OK;
   JsonDocument document;
   if (!readJsonBody(request, document)) return ESP_OK;
@@ -325,6 +327,7 @@ esp_err_t WebServer::handlePostConfig(httpd_req_t* request) {
 
 // Eigene Route ohne Passwort: So können Sender die Lautstärke regeln, ohne das Web-Passwort zu kennen.
 esp_err_t WebServer::handleVolume(httpd_req_t* request) {
+  lastUiMs_ = millis();  // Bedienung: wach bleiben (siehe uiActive)
   if (!checkPostGuard(request)) return ESP_OK;
   JsonDocument document;
   if (!readJsonBody(request, document)) return ESP_OK;
@@ -593,9 +596,11 @@ void WebServer::loop() {
   size_t count = sizeof(fds) / sizeof(fds[0]);
   if (httpd_get_client_list(server_, &count, fds) != ESP_OK) return;
   bool anyListener = false;
+  // (uiListening_ wird unten gesetzt: offene Seite mit Pegelanzeige hält den ESP wach)
   for (size_t i = 0; i < count && !anyListener; i++) {
     anyListener = httpd_ws_get_fd_info(server_, fds[i]) == HTTPD_WS_CLIENT_WEBSOCKET;
   }
+  uiListening_ = anyListener;
   if (!anyListener) {
     levelsSilent_ = false;  // Neue Seite bekommt sofort einen Wert
     return;

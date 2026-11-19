@@ -9,8 +9,11 @@ namespace skyaudio {
 
 namespace {
 constexpr uint32_t kIdleToEcoMs = 30000;
-constexpr uint32_t kTimerWakeStayMs = 60000;     // nach dem Aufwachen per Zeitgeber: 1 min suchen, dann wieder schlafen
-constexpr uint64_t kSleepCheckUs = 120ULL * 1000000;  // alle 2 min aufwachen und nachsehen
+// Wachfenster nach dem Aufwachen per Zeitgeber: nach der WLAN-Anmeldung so lange lauschen (Sender fragen alle 2 s
+// nach und schicken dann Ton), höchstens aber kWindowMaxMs, falls der Router nicht antwortet.
+constexpr uint32_t kWindowAfterLinkMs = 5000;
+constexpr uint32_t kWindowMaxMs = 15000;
+constexpr uint64_t kSleepCheckUs = 30ULL * 1000000;  // alle 30 s kurz aufwachen und nachsehen
 constexpr gpio_num_t kWakeButton = GPIO_NUM_0;   // BOOT-Taste, gedrückt = LOW
 constexpr uint32_t kEcoCpuMhz = 80;              // reicht für WLAN, Webserver und den ruhenden Audio-Task
 constexpr uint32_t kFullCpuMhz = 240;
@@ -32,7 +35,7 @@ void PowerManager::leaveEco(WifiManager& wifi) {
   wifi.setEcoRadio(false);
 }
 
-void PowerManager::loop(bool streaming, bool link, bool ecoAllowed, int sleepNoLinkMin, WifiManager& wifi) {
+void PowerManager::loop(bool streaming, bool engaged, bool ecoAllowed, int sleepNoLinkMin, WifiManager& wifi) {
   const uint32_t now = millis();
 
   // --- Ruhemodus ---
@@ -44,17 +47,26 @@ void PowerManager::loop(bool streaming, bool link, bool ecoAllowed, int sleepNoL
     if (!eco_ && now - idleSinceMs_ >= kIdleToEcoMs) enterEco(wifi);
   }
 
-  // --- Tiefschlaf ohne jede Verbindung ---
-  if (link || streaming || sleepNoLinkMin <= 0) {
+  // --- Tiefschlaf, wenn niemand dabei ist ---
+  if (engaged || streaming || sleepNoLinkMin <= 0) {
     noLinkSinceMs_ = 0;
-    wokeByTimer_ = false;  // Verbindung gefunden: ab jetzt wieder die normale Wartezeit
+    wokeByTimer_ = false;  // Jemand ist da: ab jetzt wieder die normale Wartezeit
     return;
   }
   if (noLinkSinceMs_ == 0) noLinkSinceMs_ = now;
-  const uint32_t limit = wokeByTimer_ ? kTimerWakeStayMs : static_cast<uint32_t>(sleepNoLinkMin) * 60000u;
-  if (now - noLinkSinceMs_ < limit) return;
+  if (wokeByTimer_) {
+    // Kurzes Wachfenster: erst die Anmeldung abwarten, dann ein paar Sekunden lauschen.
+    if (wifi.hasLink()) {
+      if (linkUpSinceMs_ == 0) linkUpSinceMs_ = now;
+      if (now - linkUpSinceMs_ < kWindowAfterLinkMs) return;
+    } else if (now - noLinkSinceMs_ < kWindowMaxMs) {
+      return;
+    }
+  } else if (now - noLinkSinceMs_ < static_cast<uint32_t>(sleepNoLinkMin) * 60000u) {
+    return;
+  }
 
-  log_i("Keine Verbindung seit %u s: Tiefschlaf", (now - noLinkSinceMs_) / 1000);
+  log_i("Niemand dabei seit %u s: Tiefschlaf", (now - noLinkSinceMs_) / 1000);
   esp_sleep_enable_timer_wakeup(kSleepCheckUs);
   // Taste hält den Pin im Schlaf nur mit Pull-up im RTC-Bereich sicher auf HIGH.
   rtc_gpio_pullup_en(kWakeButton);

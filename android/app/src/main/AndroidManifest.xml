@@ -17,6 +17,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Zum Stummschalten des Handys, wenn der Nutzer das will -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Automatisch anbieten: Freigabe-Fenster aus dem Hintergrund öffnen, nach Neustart wieder bereit sein -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- usesCleartextTraffic: Das Gerät spricht HTTP im lokalen Netz; HTTPS ist auf ihm nicht möglich. -->
     <application
@@ -42,6 +45,25 @@
             android:name=".StreamService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone" />
+        <!-- Automatisch anbieten (AutoOffer.kt): WLAN-Wechsel, Suche nach dem Empfänger, Freigabe-Fenster -->
+        <receiver android:name=".NetworkReceiver" android:exported="false" />
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <service
+            android:name=".ProbeJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <activity
+            android:name=".PromptActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Lautstärketasten regeln beim Senden den Empfänger (einmal in den Bedienungshilfen einschalten) -->
         <service
             android:name=".VolumeKeyService"

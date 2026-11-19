@@ -76,6 +76,8 @@ data class ScreenState(
     val audioKey: String = "",   // Audio-Passwort für die Verschlüsselung, leer = aus
     val pauseOnLoss: Boolean = true,  // bei Verbindungsverlust laufende Musik/Videos pausieren
     val volumeKeys: Boolean = false,  // Bedienungshilfe für die Lautstärketasten eingeschaltet
+    val autoOffer: Boolean = true,    // im WLAN mit Empfänger gleich das Freigabe-Fenster öffnen
+    val canPopUp: Boolean = false,    // "Über anderen Apps einblenden" erlaubt
 )
 
 class ScreenActions(
@@ -91,6 +93,8 @@ class ScreenActions(
     val onAudioKey: (String) -> Unit = {},
     val onPauseOnLoss: (Boolean) -> Unit = {},
     val onVolumeKeys: () -> Unit = {},
+    val onAutoOffer: (Boolean) -> Unit = {},
+    val onAllowPopUp: () -> Unit = {},
 )
 
 /** Material You ab Android 12; sonst (und in den Bildschirmtests) das Standard-Farbschema von Material 3. */
@@ -155,6 +159,19 @@ fun SkyAudioScreen(state: ScreenState, actions: ScreenActions) {
                 SectionCard("Verschlüsselung") { SecuritySection(state, actions) }
                 SectionCard("Unterwegs") { HotspotSection(state, actions) }
                 SectionCard("Handy") {
+                    SwitchItem("Automatisch anbieten, wenn SkyAudio da ist",
+                        "Betritt das Handy ein WLAN mit Empfänger, öffnet sich gleich das Freigabe-Fenster. Ein Tipp, und der Ton läuft.",
+                        state.autoOffer, actions.onAutoOffer)
+                    if (state.autoOffer && !state.canPopUp) {
+                        ListItem(
+                            headlineContent = { Text("Fenster aus dem Hintergrund erlauben") },
+                            supportingContent = {
+                                Text("„Über anderen Apps einblenden“ erlauben, bei Xiaomi zusätzlich „Pop-up-Fenster im Hintergrund anzeigen“. Sonst kommt nur eine Benachrichtigung.")
+                            },
+                            trailingContent = { FilledTonalButton(onClick = actions.onAllowPopUp) { Text("Erlauben") } },
+                            colors = itemColors(),
+                        )
+                    }
                     SwitchItem("Handy beim Senden stumm schalten", "Setzt die Medienlautstärke auf 0 und stellt sie danach wieder her.",
                         state.mutePhone, actions.onMutePhone)
                     ListItem(

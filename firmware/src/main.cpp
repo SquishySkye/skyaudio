@@ -226,7 +226,10 @@ void loop() {
     ecoIdle = store.settings().ecoIdle;
     sleepNoLinkMin = store.settings().sleepNoLinkMin;
   }
-  power.loop(audio.core().stats().state != StreamState::Idle, wifi.hasLink(), ecoIdle, sleepNoLinkMin, wifi);
+  // "Dabei" ist, wer am Hotspot hängt oder die Weboberfläche bedient. Nur im Heim-WLAN zu sein reicht nicht mehr,
+  // sonst schläft der ESP zu Hause nie (über Nacht leer).
+  power.loop(audio.core().stats().state != StreamState::Idle, wifi.hasHotspotClients() || web.uiActive(), ecoIdle,
+             sleepNoLinkMin, wifi);
 
   if (web.restartDue()) ESP.restart();
   delay(10);

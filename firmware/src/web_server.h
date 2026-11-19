@@ -21,6 +21,12 @@ class WebServer {
   // Aus der Hauptschleife: schickt die Pegel ~30-mal pro Sekunde an offene Weboberflächen (WebSocket /api/levels).
   void loop();
 
+  // Jemand bedient gerade die Weboberfläche (Seite offen mit Pegelanzeige, oder in den letzten 2 min Seite geladen
+  // bzw. etwas eingestellt). Hält den ESP wach. Reine Statusabfragen von Apps zählen nicht.
+  bool uiActive() const {
+    return uiListening_ || (lastUiMs_ != 0 && millis() - lastUiMs_ < 120000);
+  }
+
  private:
   void registerRoutes();
   void pushDspToAudio();
@@ -58,6 +64,8 @@ class WebServer {
   class Battery* battery_ = nullptr;  // optional, für die Akkuanzeige
   class PowerManager* power_ = nullptr;
   uint32_t restartAtMs_ = 0;
+  volatile uint32_t lastUiMs_ = 0;
+  volatile bool uiListening_ = false;
 
   // Pegel-WebSocket: zwei Bytes je Bild (links, rechts; 0..255 bereits wurzelskaliert wie die Anzeige).
   uint8_t levels_[2] = {0, 0};
