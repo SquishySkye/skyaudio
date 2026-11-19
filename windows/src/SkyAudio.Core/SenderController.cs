@@ -57,6 +57,7 @@ namespace SkyAudio
         private DateTime _lastScan = DateTime.MinValue;
         private DateTime _lastVolumeChange = DateTime.MinValue;
         private bool _polling;
+        private bool _problemIsLinkLoss; // nur "Verbindung verloren" erledigt sich, wenn das Gerät wieder antwortet
 
         public SenderController(AppSettings settings, string settingsPath, ISecretProtector secrets, IAudioSender audio,
             IPlatform platform, Action<Action> post,
@@ -300,8 +301,9 @@ namespace SkyAudio
             {
                 status.VolumePercent = Status.VolumePercent;
             }
-            // Wieder erreichbar: eine alte Fehlermeldung (z. B. "Verbindung verloren") hat sich erledigt
-            if (status != null && Status == null) Problem = "";
+            // Wieder erreichbar: "Verbindung verloren" hat sich erledigt. Andere Fehler (z. B. Abgreifen gescheitert)
+            // bleiben stehen, bis der Nutzer etwas ändert.
+            if (status != null && Status == null && _problemIsLinkLoss) Fail("");
             Status = status;
             Raise();
         }
@@ -311,11 +313,13 @@ namespace SkyAudio
             if (!PauseOnLoss || !Enabled) return;
             _platform.PauseMedia();
             Fail("Verbindung zum Empfänger verloren, Wiedergabe pausiert.");
+            _problemIsLinkLoss = true;
         }
 
         private void Fail(string message)
         {
             Problem = message;
+            _problemIsLinkLoss = false;
             Raise();
         }
 

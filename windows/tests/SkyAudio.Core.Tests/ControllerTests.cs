@@ -129,6 +129,24 @@ public class ControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task CaptureErrorStaysButLinkLossClearsWhenDeviceAnswers()
+    {
+        var (controller, audio, _) = Create(new AppSettings { Host = "192.168.2.161", Enabled = true });
+        controller.Start();
+        audio.RaiseFailed("No such interface supported");
+        controller.Tick();
+        await Task.Delay(50);
+        Assert.Contains("abgegriffen", controller.Problem); // Gerät antwortet, Fehler beim Abgreifen bleibt sichtbar
+
+        var (second, secondAudio, _) = Create(new AppSettings { Host = "192.168.2.161", Enabled = true });
+        second.Start();
+        secondAudio.RaiseLinkLost();
+        second.Tick();
+        await Task.Delay(50);
+        Assert.Equal("", second.Problem); // Verbindung wieder da: Hinweis erledigt
+    }
+
+    [Fact]
     public async Task PollDoesNotOverwriteVolumeWhileUserMovesSlider()
     {
         var (controller, _, _) = Create(new AppSettings { Host = "127.0.0.1" });
