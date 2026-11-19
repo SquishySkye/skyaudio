@@ -23,7 +23,9 @@ namespace SkyAudio
         /// <summary>Abtastrate, die beim Empfänger ankommt.</summary>
         public int OutputRate { get; }
 
-        public AudioConverter(WaveFormat input)
+        /// <param name="maxRate">Höchste Rate laut Empfänger (dynamische Rate, SKYF maxRate); 0 = keine Grenze.
+        /// Liegt die Rate darüber, rechnet die App auf 44,1/48 kHz herunter.</param>
+        public AudioConverter(WaveFormat input, int maxRate = 0)
         {
             _input = input;
             _channels = input.Channels;
@@ -37,6 +39,8 @@ namespace SkyAudio
             // Vielfache von 44,1 kHz bleiben in ihrer Familie, das ist für die Umrechnung am gutmütigsten.
             bool family441 = rate % 44100 == 0 || rate % 11025 == 0;
             OutputRate = nativeRate ? rate : rate > 96000 ? (family441 ? 88200 : 96000) : (family441 ? 44100 : 48000);
+            if (maxRate > 0 && OutputRate > maxRate) OutputRate = family441 ? 44100 : 48000;
+            nativeRate = OutputRate == rate;
             if (!nativeRate)
             {
                 _resampler = new WdlResampler();

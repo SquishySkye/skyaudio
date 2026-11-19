@@ -31,6 +31,19 @@ public class CoreTests
         Assert.Equal("76fc6ece0f4e1768cddf8853bb2d551b", Convert.ToHexString(tag).ToLowerInvariant());
     }
 
+    // Dynamische Rate: Vorgabe des Empfängers begrenzt die Ausgaberate, Familie bleibt erhalten
+    [Theory]
+    [InlineData(96000, 48000, 48000)]
+    [InlineData(88200, 48000, 44100)]
+    [InlineData(96000, 96000, 96000)]
+    [InlineData(96000, 0, 96000)]
+    [InlineData(48000, 48000, 48000)]
+    public void ConverterHonorsDeviceMaxRate(int input, int maxRate, int expected)
+    {
+        var converter = new AudioConverter(WaveFormat.CreateIeeeFloatWaveFormat(input, 2), maxRate);
+        Assert.Equal(expected, converter.OutputRate);
+    }
+
     // SKYX: Paket wie es der ESP bekommt (Header = AAD mit Kennung SKYX, Nonce, Chiffrat, Prüfsumme) und mit
     // dem Standardverfahren wieder zu öffnen. Der Schlüssel kommt aus dem eigenen Salt, nicht aus dem AES-Salt.
     [Fact]

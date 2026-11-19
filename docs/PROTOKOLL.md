@@ -59,6 +59,16 @@ ihre Spur um. Über 48 kHz fordert der Empfänger immer große Pakete an (Paketf
 lief dabei voll (Task-Watchdog). Gemessen bei 96 kHz/24 Bit mit `SKYX`: Kern 0 ~30 % frei, Kern 1 ~40 % frei.
 Die Bittiefe richtet sich wie bisher nach Funk und Priorität (24 Bit bei mittlerem Funk nur mit „Qualität“).
 
+### Dynamische Rate
+
+Die Rückmeldung `SKYF` ist jetzt 16 Byte lang: Byte 12–15 = `maxRate` (u32). Ältere Sender lesen nur die ersten 12
+Byte, ältere Firmware schickt nur 12 (dann gilt keine Grenze). Der Empfänger wählt nach `core/rate_policy.h`:
+48 kHz bei schwachem Funk, bei mittlerem Funk außer mit Priorität „Qualität“, mit mehreren Sendern gleichzeitig,
+als Leiter mehrerer Räume oder bei über 75 % Last im Ton-Task; sonst 96 kHz (wieder hoch erst nach 20 s ohne
+Grund). Sender über `maxRate` halbieren ihre Rate (Linux: eigener Halbband-Tiefpass, 127 Stützstellen, flach bis
+21 kHz, ab 27 kHz über 117 dB gedämpft; Windows: neuer Umrechner). Ein Ratenwechsel ist für den Empfänger ein
+Neubeginn des Streams; ist die Spur die einzige, zieht die Ausgaberate mit (kurzes Neupuffern).
+
 ### Klangqualität der Empfänger-Software (Host-Test `testChainSinad`)
 
 SINAD (Abstand Ton zu Klirren + Rauschen), 32 Bit rein, 48 kHz, 100 ppm Taktausgleich:

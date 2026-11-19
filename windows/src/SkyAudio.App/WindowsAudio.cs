@@ -26,6 +26,7 @@ internal sealed class WasapiAudioSender : IAudioSender
     private int _port = PacketSender.DefaultPort;
     private string _key = "";
     private bool _chacha;  // Empfänger kann ChaCha20 (SKYX), siehe SenderController
+    private int _appliedMaxRate = -1;  // zuletzt umgesetzte Ratenvorgabe des Empfängers
 
     public bool IsRunning => _capture != null;
     public event Action LinkLost;
@@ -80,6 +81,7 @@ internal sealed class WasapiAudioSender : IAudioSender
         }
         _capture = new LowLatencyLoopback(device);
         _converter = new AudioConverter(_capture.WaveFormat);
+        _appliedMaxRate = -1;  // neuer Sender: Vorgabe des Empfängers neu anwenden, sobald sie kommt
         _sender = new PacketSender(_converter.OutputRate);
         _sender.SetCipher(_chacha);
         _sender.SetKey(_key);
@@ -97,6 +99,19 @@ internal sealed class WasapiAudioSender : IAudioSender
     {
         // WASAPI-Loopback liefert nichts, solange nichts abgespielt wird. Dann schweigt auch das Netz.
         if (args.BytesRecorded == 0) return;
+        // Dynamische Rate: Möchte der Empfänger weniger (z. B. 48 statt 96 kHz bei mittlerem Funk), rechnet die App
+        // herunter; meldet er wieder mehr, geht es zurück. Neuer Umrechner, gleiche Aufnahme (kein Aussetzer in Windows).
+        int maxRate = _sender.DeviceMaxRate;
+        if (maxRate != _appliedMaxRate)
+        {
+            _appliedMaxRate = maxRate;
+            var next = new AudioConverter(_capture.WaveFormat, maxRate);
+            if (next.OutputRate != _converter.OutputRate)
+            {
+                _converter = next;
+                _sender.SetSampleRate(next.OutputRate);
+            }
+        }
         // Volle Auflösung (meist 32-Bit-Float) an den Sender; die Bittiefe fürs Netz wählt er je Paket nach Funklage.
         int samples = _converter.ConvertFloat(args.Buffer, args.BytesRecorded, ref _converted);
         _sender.WriteSamples(_converted, samples);

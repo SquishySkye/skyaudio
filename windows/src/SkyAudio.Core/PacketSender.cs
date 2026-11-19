@@ -57,7 +57,7 @@ namespace SkyAudio
         private byte _lastFormat = FormatS16;
 
         private readonly uint _senderId;
-        private readonly int _sampleRate;
+        private volatile int _sampleRate;  // änderbar: dynamische Rate (SetSampleRate)
         private uint _frameIndex;
         private IPEndPoint _target;
         private IPacketSealer _sealer;             // null = unverschlüsselt
@@ -105,6 +105,13 @@ namespace SkyAudio
             Array.Copy(bytes, padded, bytes.Length);
             _deviceName = padded;
         }
+
+        /// <summary>Höchste Rate laut Empfänger (SKYF Byte 12–15, neuere Firmware); 0 = keine Angabe.</summary>
+        public int DeviceMaxRate => _deviceMaxRate;
+        private volatile int _deviceMaxRate;
+
+        /// <summary>Ab dem nächsten Paket mit dieser Rate senden (der Empfänger beginnt dann neu).</summary>
+        public void SetSampleRate(int sampleRate) => _sampleRate = sampleRate;
 
         public PacketSender(int sampleRate)
         {
@@ -227,6 +234,12 @@ namespace SkyAudio
                 if (multiplier >= 1 && multiplier <= MaxPack) _packMultiplier = multiplier;
                 int bits = data[7]; // 0 = ältere Firmware ohne Angabe
                 if (bits == 16 || bits == 24 || bits == 32) _deviceBits = bits;
+                // Höchste Rate (ältere Firmware schickt nur 12 Byte: dann keine Grenze)
+                if (data.Length >= 16)
+                {
+                    int maxRate = (int)BitConverter.ToUInt32(data, 12);
+                    if (maxRate == 0 || (maxRate >= 44100 && maxRate <= 192000)) _deviceMaxRate = maxRate;
+                }
             }
         }
 
