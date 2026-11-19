@@ -32,12 +32,16 @@ $env:PYTHONUTF8 = "1"
 $env:SKYAUDIO_HTTP_PORT = "18080"  # die App fragt den Empfänger dann dort ab
 $fake = Start-Process -FilePath "python" -ArgumentList "$FakeDevice --port 18080 --udp 7355" -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $OutDir "fake.txt") -RedirectStandardError (Join-Path $OutDir "fake-fehler.txt")
-Start-Sleep -Seconds 2
-try {
-    $probe = Invoke-RestMethod -Uri "http://127.0.0.1:18080/api/status" -TimeoutSec 5
+# Python startet auf dem Bauserver mal in 1 s, mal in 10 s: bis zu 15 s warten, bis er antwortet
+$probe = $null
+for ($i = 0; $i -lt 30 -and $probe -eq $null; $i++) {
+    Start-Sleep -Milliseconds 500
+    try { $probe = Invoke-RestMethod -Uri "http://127.0.0.1:18080/api/status" -TimeoutSec 2 } catch { $lastError = $_ }
+}
+if ($probe -ne $null) {
     Write-Host "Nachgebauter Empfänger antwortet: $($probe.name)"
-} catch {
-    Write-Host "Nachgebauter Empfänger antwortet NICHT: $_"
+} else {
+    Write-Host "Nachgebauter Empfänger antwortet NICHT: $lastError"
     $failed = $true
 }
 @{ Host = "127.0.0.1"; DeviceName = "Küche"; Enabled = $true; PauseOnLoss = $true } | ConvertTo-Json |
