@@ -1,6 +1,8 @@
 #include <esp_core_dump.h>
 #include "web_server.h"
 
+#include <lwip/sockets.h>
+
 #include "battery.h"
 #include "power.h"
 
@@ -147,7 +149,25 @@ esp_err_t WebServer::handleNotFound(httpd_req_t* request) {
   if (strncmp(request->uri, "/api/", 5) == 0) {
     return sendError(request, "404 Not Found", "Unbekannte Route");
   }
-  const String target = "http://" + wifi_->localIp() + "/";
+  // Umleiten auf die Adresse, auf der die Anfrage ankam: Im Hotspot ist das 192.168.4.1, im Heimnetz die
+  // dortige Adresse. Läuft beides gleichzeitig (Hotspot im Heim-WLAN), käme ein Handy am Hotspot an die
+  // Heimnetz-Adresse sonst gar nicht heran.
+  String host = wifi_->localIp();
+  sockaddr_storage local = {};
+  socklen_t length = sizeof(local);
+  if (getsockname(httpd_req_to_sockfd(request), reinterpret_cast<sockaddr*>(&local), &length) == 0) {
+    char text[INET6_ADDRSTRLEN] = "";
+    if (local.ss_family == AF_INET) {
+      inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(&local)->sin_addr, text, sizeof(text));
+    } else if (local.ss_family == AF_INET6) {
+      // lwIP meldet IPv4 teils als IPv4-gemappte IPv6-Adresse (::ffff:a.b.c.d): die IPv4-Hälfte nehmen
+      const auto* v6 = reinterpret_cast<sockaddr_in6*>(&local);
+      const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&v6->sin6_addr);
+      snprintf(text, sizeof(text), "%u.%u.%u.%u", bytes[12], bytes[13], bytes[14], bytes[15]);
+    }
+    if (text[0] != 0 && strcmp(text, "0.0.0.0") != 0) host = text;
+  }
+  const String target = "http://" + host + "/";
   httpd_resp_set_status(request, "302 Found");
   httpd_resp_set_hdr(request, "Location", target.c_str());
   return httpd_resp_send(request, nullptr, 0);

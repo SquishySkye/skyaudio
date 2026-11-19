@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
-using Windows.System;
+using VirtualKey = Windows.System.VirtualKey; // nur das: Windows.System hat auch einen DispatcherQueueTimer
 
 namespace SkyAudio.App;
 
