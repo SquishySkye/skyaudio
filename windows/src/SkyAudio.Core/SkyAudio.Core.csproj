@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Alles ohne Windows-Oberfläche: Senden, Verschlüsselung, Suche, Gerätestatus und die Logik der App.
+       Plattformneutral, damit die Tests auch unter Linux laufen (gegen den Empfänger-Simulator). -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>SkyAudio</RootNamespace>
+    <AssemblyName>SkyAudio.Core</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>12.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Nur der plattformneutrale Teil von NAudio (Formate, Resampler); WASAPI kommt erst in der App dazu -->
+    <PackageReference Include="NAudio.Core" Version="2.2.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SkyAudio.Core.Tests" />
+  </ItemGroup>
+</Project>

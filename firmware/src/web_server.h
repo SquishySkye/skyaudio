@@ -1,0 +1,71 @@
+// HTTP-Schnittstelle und Weboberfläche. Übersicht aller Routen: docs/PROTOKOLL.md
+#pragma once
+
+#include <esp_http_server.h>
+
+#include "audio_engine.h"
+#include "settings.h"
+#include "wifi_manager.h"
+
+namespace skyaudio {
+
+class WebServer {
+ public:
+  bool begin(SettingsStore& store, WifiManager& wifi, AudioEngine& audio);
+  void setBattery(class Battery* battery) { battery_ = battery; }
+  void setPower(class PowerManager* power) { power_ = power; }
+
+  // Aufgeschobener Neustart: Die HTTP-Antwort soll noch beim Browser ankommen.
+  bool restartDue() const;
+
+  // Aus der Hauptschleife: schickt die Pegel ~30-mal pro Sekunde an offene Weboberflächen (WebSocket /api/levels).
+  void loop();
+
+ private:
+  void registerRoutes();
+  void pushDspToAudio();
+
+  // Eine Route je Methode; die statischen Einstiege springen über user_ctx hierher zurück.
+  esp_err_t handleIndex(httpd_req_t* request);
+  esp_err_t handleStatus(httpd_req_t* request);
+  esp_err_t handleGetConfig(httpd_req_t* request);
+  esp_err_t handlePostConfig(httpd_req_t* request);
+  esp_err_t handleVolume(httpd_req_t* request);
+  esp_err_t handleScanStart(httpd_req_t* request);
+  esp_err_t handleScanResults(httpd_req_t* request);
+  esp_err_t handleWifiAdd(httpd_req_t* request);
+  esp_err_t handleWifiRemove(httpd_req_t* request);
+  esp_err_t handleWifiConnect(httpd_req_t* request);
+  esp_err_t handleTestTone(httpd_req_t* request);
+  esp_err_t handleRestart(httpd_req_t* request);
+  esp_err_t handleFactoryReset(httpd_req_t* request);
+  esp_err_t handleFirmwareUpload(httpd_req_t* request);
+  esp_err_t handleNotFound(httpd_req_t* request);
+  esp_err_t handleCrash(httpd_req_t* request);        // letzter Absturz aus dem Flash (Core-Dump-Zusammenfassung)
+  esp_err_t handleCrashClear(httpd_req_t* request);
+  esp_err_t handleLevels(httpd_req_t* request);      // WebSocket: Handschlag und (ignorierte) Nachrichten
+  static void sendLevelsWork(void* context);         // läuft im Server-Task, verschickt levels_ an alle Sockets
+
+  friend esp_err_t notFoundEntry(httpd_req_t*, httpd_err_code_t);
+
+  bool checkAuthorized(httpd_req_t* request);
+  bool checkPostGuard(httpd_req_t* request);
+
+  httpd_handle_t server_ = nullptr;
+  SettingsStore* store_ = nullptr;
+  WifiManager* wifi_ = nullptr;
+  AudioEngine* audio_ = nullptr;
+  class Battery* battery_ = nullptr;  // optional, für die Akkuanzeige
+  class PowerManager* power_ = nullptr;
+  uint32_t restartAtMs_ = 0;
+
+  // Pegel-WebSocket: zwei Bytes je Bild (links, rechts; 0..255 bereits wurzelskaliert wie die Anzeige).
+  uint8_t levels_[2] = {0, 0};
+  uint32_t lastLevelsTickMs_ = 0;
+  uint32_t lastLevelsSentMs_ = 0;
+  bool levelsSilent_ = false;
+  bool levelsSlow_ = false;              // Funk nicht gut: 10 statt 30 Bilder pro Sekunde            // zuletzt Stille geschickt: dann nur noch einmal pro Sekunde
+  volatile bool levelsWorkQueued_ = false;  // höchstens ein Auftrag in der Server-Warteschlange
+};
+
+}  // namespace skyaudio

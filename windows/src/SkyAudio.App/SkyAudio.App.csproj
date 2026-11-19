@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- WinUI-3-Oberfläche (Windows App SDK). Lässt sich nur unter Windows bauen (XAML-Compiler),
+       siehe .github/workflows/windows.yml. Die Logik liegt in SkyAudio.Core und wird unter Linux getestet. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>SkyAudio.App</RootNamespace>
+    <AssemblyName>SkyAudio</AssemblyName>
+    <Version>2.0.0</Version>
+    <Product>SkyAudio</Product>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Ein Ordner mit allem Nötigen: Weder .NET noch das Windows App SDK müssen installiert sein -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <SelfContained>true</SelfContained>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\skyaudio.ico</ApplicationIcon>
+    <!-- Bringt die PRI-Werkzeuge per NuGet mit; dotnet publish hat sie sonst nur mit installiertem Visual Studio -->
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- Program.cs ersetzt den erzeugten Einstieg: einzelne Instanz und Fehler schon vor dem ersten Fenster -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <SatelliteResourceLanguages>de</SatelliteResourceLanguages>
+    <!-- LibraryImport (CrashLog) erzeugt Code mit Zeigern -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250602001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.1742" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <!-- DPAPI: Audio-Passwort an das Windows-Konto gebunden speichern -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Liegt als Datei neben der exe, weil Fenster- und Infobereichssymbol sie von dort laden -->
+    <Content Include="Assets\skyaudio.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SkyAudio.Core\SkyAudio.Core.csproj" />
+  </ItemGroup>
+</Project>

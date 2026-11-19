@@ -1,0 +1,35 @@
+# SkyAudio: Ton des PCs per WLAN an einen SkyAudio-Empfänger (ESP32-S3) schicken.
+#
+#   bar     -> Lautsprecher-Symbol; Akzentfarbe, wenn gesendet wird. Klick öffnet das Panel, Mausrad regelt
+#              die Lautstärke des Empfängers.
+#   panel   -> Senden an/aus, Geräteauswahl, Lautstärke, Stream-Zustand (SkyOS-Wasserdesign über den Panel-Rahmen).
+#   service -> startet skyaudiod.py. Der Dienst findet Geräte und betreibt die PipeWire-Senke (bin/skyaudio-send).
+
+id           = "skye/skyaudio"
+name         = "SkyAudio"
+version      = "1.0.0"
+plugin_api   = 32
+author       = "skye"
+license      = "MIT"
+icon         = "broadcast"
+description  = "Ton per WLAN an den SkyAudio-Empfänger senden."
+tags         = ["bar", "panel", "service", "audio"]
+dependencies = ["python3", "pactl"]
+
+[[widget]]
+id    = "bar"
+entry = "bar.luau"
+
+# Angeheftet an die Leiste, damit es wie die übrigen Menüs aus ihr herausfließt.
+[[panel]]
+id              = "panel"
+entry           = "panel.luau"
+width           = 420
+height          = 620
+placement       = "attached"
+position        = "auto"
+open_near_click = true
+
+[[service]]
+id    = "service"
+entry = "service.luau"

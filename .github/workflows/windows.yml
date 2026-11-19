@@ -1,0 +1,37 @@
+# Baut die Windows-App (WinUI 3). Der XAML-Compiler läuft nur unter Windows; der Kern wird zusätzlich unter Linux
+# gegen den Empfänger-Simulator getestet (windows/tools/test.sh).
+name: Windows
+on:
+  push:
+    paths: [ "windows/**", "tools/fake_device.py", ".github/workflows/windows.yml" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Kern testen
+        run: dotnet test windows/tests/SkyAudio.Core.Tests -c Release
+      - name: App bauen
+        run: dotnet publish windows/src/SkyAudio.App -c Release -p:Platform=x64 -o publish
+      # Der Kompilierlauf beweist nicht, dass das Fenster startet; das zeigt erst dieser Test samt Bildschirmfoto.
+      - name: App starten
+        run: ./windows/tools/smoke-test.ps1 -AppDir publish -OutDir smoke -FakeDevice tools/fake_device.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Starttest
+          path: |
+            smoke/*.png
+            smoke/protokoll.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SkyAudio-Windows
+          path: publish

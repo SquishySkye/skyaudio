@@ -1,0 +1,1042 @@
+// Host-Tests des Audiokerns. Bauen und starten: firmware/test/run.sh
+//
+// Geprüft wird das Verhalten, das man später hört: Pegel, Frequenzgang, Reaktion auf Paketverlust,
+// vertauschte Pakete, Taktabweichung und konkurrierende Sender.
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <algorithm>
+#include <chrono>
+#include <random>
+#include <vector>
+
+#include "../src/core/audio_core.h"
+
+using namespace skyaudio;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(condition, ...)              \
+  do {                                     \
+    if (!(condition)) {                    \
+      ++failures;                          \
+      std::printf("  FEHLER %s: ", #condition); \
+      std::printf(__VA_ARGS__);            \
+      std::printf("\n");                   \
+    }                                      \
+  } while (0)
+
+constexpr uint32_t kRate = 48000;
+constexpr uint32_t kBlock = 128;
+constexpr double kPi = 3.14159265358979;
+
+// Baut Audiopakete wie ein echter Sender; das Signal liefert signal(frameIndex).
+class FakeSender {
+ public:
+  explicit FakeSender(uint32_t id, SampleFormat format = SampleFormat::S16) : id_(id), format_(format) {}
+
+  template <typename Signal>
+  std::vector<uint8_t> packet(uint32_t frameIndex, uint32_t frames, Signal&& signal) const {
+    const size_t sampleBytes = bytesPerSample(format_);
+    std::vector<uint8_t> bytes(sizeof(PacketHeader) + frames * sampleBytes * 2);
+    PacketHeader header{kMagicAudio, kProtocolVersion, 0, static_cast<uint8_t>(format_), 2, kRate, id_, frameIndex};
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    uint8_t* p = bytes.data() + sizeof(header);
+    const double scale = format_ == SampleFormat::S32 ? 2147483647.0 : (format_ == SampleFormat::S24 ? 8388607.0 : 32767.0);
+    for (uint32_t n = 0; n < frames; ++n) {
+      const auto value = static_cast<int32_t>(std::llround(signal(frameIndex + n) * scale));
+      for (int channel = 0; channel < 2; ++channel) {
+        for (size_t b = 0; b < sampleBytes; ++b) *p++ = static_cast<uint8_t>(value >> (8 * b));
+      }
+    }
+    return bytes;
+  }
+
+ private:
+  uint32_t id_;
+  SampleFormat format_;
+};
+
+// Kern mit Speicher und neutralen Einstellungen.
+struct Fixture {
+  std::vector<StereoFrame> ring = std::vector<StereoFrame>(1 << 16);
+  AudioCore core;
+
+  explicit Fixture(DspParams params = neutral()) {
+    core.init(ring.data(), static_cast<uint32_t>(ring.size()));
+    core.setParams(params);
+  }
+
+  static DspParams neutral() {
+    DspParams p;
+    p.volume = 1.f;
+    p.limiter = false;
+    p.autoLatency = false;  // Tests mit festem Puffer sollen nicht von der Automatik abhängen
+    p.latencyMs = 40;
+    return p;
+  }
+};
+
+// Spielt seconds Sekunden Stream ab und liefert das Ausgangssignal des linken Kanals.
+// driftPpm simuliert einen schneller laufenden Sender, dropEvery verwirft jedes n-te Paket.
+struct RunOptions {
+  double seconds = 2.0;
+  double driftPpm = 0.0;
+  uint32_t dropEvery = 0;
+  uint32_t burstPackets = 1;  // so viele Pakete kommen je Ankunft (wie bei einem PipeWire-Quantum)
+};
+
+template <typename Signal>
+std::vector<float> runStream(Fixture& f, const FakeSender& sender, const RunOptions& options, Signal&& signal) {
+  std::vector<float> output;
+  std::vector<float> block(kBlock * 2);
+  uint32_t sentFrames = 0;
+  uint64_t renderedFrames = 0;
+  uint32_t packetCount = 0;
+  const uint32_t totalFrames = static_cast<uint32_t>(options.seconds * kRate);
+  const double senderRate = kRate * (1.0 + options.driftPpm * 1e-6);
+
+  while (renderedFrames < totalFrames) {
+    const double t = static_cast<double>(renderedFrames) / kRate;
+    const uint32_t nowMs = static_cast<uint32_t>(t * 1000.0);
+    const auto due = static_cast<uint32_t>(t * senderRate);
+    // Pakete erst losschicken, wenn ein ganzer Burst fällig ist.
+    while (sentFrames + options.burstPackets * kFramesPerPacket <= due) {
+      for (uint32_t b = 0; b < options.burstPackets; ++b) {
+        ++packetCount;
+        if (options.dropEvery == 0 || packetCount % options.dropEvery != 0) {
+          const auto bytes = sender.packet(sentFrames, kFramesPerPacket, signal);
+          f.core.onPacket(bytes.data(), bytes.size(), nowMs);
+        }
+        sentFrames += kFramesPerPacket;
+      }
+    }
+    f.core.render(block.data(), kBlock, nowMs);
+    for (uint32_t n = 0; n < kBlock; ++n) output.push_back(block[2 * n]);
+    renderedFrames += kBlock;
+  }
+  return output;
+}
+
+double rms(const std::vector<float>& x, size_t from, size_t to) {
+  double sum = 0.0;
+  for (size_t i = from; i < to; ++i) sum += x[i] * x[i];
+  return std::sqrt(sum / static_cast<double>(to - from));
+}
+
+auto sineAt(double hz, double amplitude = 0.5) {
+  return [hz, amplitude](uint32_t frame) {
+    return amplitude * std::sin(2.0 * kPi * hz * frame / kRate);
+  };
+}
+
+// --------------------------------------------------------------------------------------------- Tests
+
+void testTransparentLevel() {
+  std::printf("Pegel bleibt erhalten\n");
+  Fixture f;
+  FakeSender sender(1);
+  const auto output = runStream(f, sender, {}, sineAt(1000.0));
+  const double level = rms(output, kRate, output.size());
+  const double expected = 0.5 / std::sqrt(2.0);
+  CHECK(std::fabs(level - expected) / expected < 0.01, "rms=%f erwartet=%f", level, expected);
+}
+
+void testFormat24Bit() {
+  std::printf("24-Bit-Pakete\n");
+  Fixture f;
+  FakeSender sender(1, SampleFormat::S24);
+  const auto output = runStream(f, sender, {}, sineAt(1000.0));
+  const double level = rms(output, kRate, output.size());
+  const double expected = 0.5 / std::sqrt(2.0);
+  CHECK(std::fabs(level - expected) / expected < 0.01, "rms=%f erwartet=%f", level, expected);
+}
+
+void testResamplerQuality() {
+  std::printf("Resampler: Durchlassbereich bei Taktabweichung\n");
+  // Bei maximalem Ausgleich muss 15 kHz nahezu unverändert durchkommen.
+  for (const double hz : {100.0, 1000.0, 10000.0, 15000.0}) {
+    Fixture f;
+    FakeSender sender(1);
+    RunOptions options;
+    options.driftPpm = 300.0;
+    options.seconds = 3.0;
+    const auto output = runStream(f, sender, options, sineAt(hz));
+    const double level = rms(output, kRate, output.size());
+    const double expected = 0.5 / std::sqrt(2.0);
+    const double db = 20.0 * std::log10(level / expected);
+    std::printf("  %6.0f Hz: %+.2f dB\n", hz, db);
+    CHECK(std::fabs(db) < 0.5, "%.0f Hz weicht um %.2f dB ab", hz, db);
+  }
+}
+
+void testDriftTracking() {
+  std::printf("Taktausgleich: Puffer bleibt stabil\n");
+  for (const double ppm : {-200.0, 200.0}) {
+    Fixture f;
+    FakeSender sender(1);
+    RunOptions options;
+    options.driftPpm = ppm;
+    options.seconds = 300.0;  // 5 Minuten; ohne Ausgleich würden 200 ppm 60 ms verschieben
+    runStream(f, sender, options, sineAt(440.0));
+    const StreamStats s = f.core.stats();
+    const double fillMs = s.fillFrames * 1000.0 / kRate;
+    std::printf("  Sender %+.0f ppm: Regler %+.1f ppm, Puffer %.1f ms, Aussetzer %u, Sprünge %u\n", ppm, s.clockPpm,
+                fillMs, s.underruns, s.resyncs);
+    CHECK(s.underruns == 0, "Aussetzer: %u", s.underruns);
+    CHECK(s.resyncs == 0, "Sprünge: %u", s.resyncs);
+    CHECK(std::fabs(s.clockPpm - ppm) < 30.0, "Regler bei %.1f ppm", s.clockPpm);
+    CHECK(std::fabs(fillMs - 40.0) < 15.0, "Puffer bei %.1f ms", fillMs);
+  }
+}
+
+void testBurstyArrival() {
+  std::printf("Bursts wie PipeWire-Quantum\n");
+  Fixture f;
+  FakeSender sender(1);
+  RunOptions options;
+  options.burstPackets = 10;  // 25 ms auf einmal
+  options.seconds = 30.0;
+  runStream(f, sender, options, sineAt(440.0));
+  const StreamStats s = f.core.stats();
+  CHECK(s.underruns == 0, "Aussetzer: %u", s.underruns);
+  CHECK(s.concealedFrames == 0, "verdeckt: %u", s.concealedFrames);
+}
+
+void testNoPitchShiftAtStart() {
+  std::printf("Start ohne Tonhöhenversatz: Regler bleibt bei gleichem Takt ruhig\n");
+  Fixture f;
+  FakeSender sender(1);
+  RunOptions options;
+  options.burstPackets = 8;  // ~20 ms je Ankunft
+  options.seconds = 6.0;
+  runStream(f, sender, options, sineAt(440.0));
+  const StreamStats s = f.core.stats();
+  std::printf("  nach 6 s: %+.1f ppm\n", s.clockPpm);
+  CHECK(std::fabs(s.clockPpm) < 20.0, "Regler bei %.1f ppm", s.clockPpm);
+}
+
+void testLowLatencyTarget() {
+  std::printf("Ziel 20 ms: läuft stabil bei gleichmäßiger Ankunft\n");
+  DspParams params = Fixture::neutral();
+  params.latencyMs = 20;
+  Fixture f(params);
+  FakeSender sender(1);
+  RunOptions options;
+  options.burstPackets = 2;  // 5 ms je Ankunft, wie der Linux-Sender bei Quantum 256 schlimmstenfalls
+  options.seconds = 60.0;
+  options.driftPpm = 100.0;
+  runStream(f, sender, options, sineAt(440.0));
+  const StreamStats s = f.core.stats();
+  const double fillMs = s.fillFrames * 1000.0 / kRate;
+  std::printf("  Puffer %.1f ms, Aussetzer %u\n", fillMs, s.underruns);
+  CHECK(s.underruns == 0, "Aussetzer: %u", s.underruns);
+  CHECK(s.concealedFrames == 0, "verdeckt: %u", s.concealedFrames);
+  CHECK(fillMs < 25.0, "Puffer bei %.1f ms", fillMs);
+}
+
+// Netz-Attrappe für den automatischen Puffer: wie auf dem ESP 48er-Blöcke, Pakete in Schüben.
+struct AutoScenario {
+  double seconds = 120.0;
+  uint32_t chunkFrames = 128;      // so viel kommt je Ankunft (Linux 128, Windows 480, Handy 960)
+  double jitterMs = 0.5;           // zufällige Verspätung jeder Ankunft, 0..jitterMs
+  double spikeMs = 0.0;            // gelegentliche große Verspätung
+  double spikeEverySeconds = 0.0;
+  double pauseAtSeconds = 0.0;     // ab hier schweigt der Sender pauseSeconds lang
+  double pauseSeconds = 0.0;
+  double driftPpm = 100.0;
+};
+
+struct AutoResult {
+  double finalTargetMs = 0.0;
+  double finalFillMs = 0.0;
+  uint32_t underruns = 0;
+  uint32_t underrunsSecondHalf = 0;
+  uint32_t concealed = 0;
+  double maxStep = 0.0;   // größter Sprung zwischen zwei Ausgangswerten, zeigt Knackser
+  double maxPpm = 0.0;
+};
+
+AutoResult runAutoScenario(Fixture& f, const AutoScenario& scenario, const FakeSender& sender) {
+  constexpr uint32_t kEspBlock = 48;
+  const auto signal = sineAt(440.0);
+  std::mt19937 random(1234);
+  std::uniform_real_distribution<double> jitter(0.0, scenario.jitterMs);
+  std::vector<float> block(kEspBlock * 2);
+
+  AutoResult result;
+  uint32_t sentFrames = 0;
+  double nextSpike = scenario.spikeEverySeconds;
+  double arrival = scenario.chunkFrames / static_cast<double>(kRate);  // Ankunft des nächsten Schubs
+  float previous = 0.f;
+  const uint64_t total = static_cast<uint64_t>(scenario.seconds * kRate);
+
+  for (uint64_t rendered = 0; rendered < total; rendered += kEspBlock) {
+    const double t = static_cast<double>(rendered) / kRate;
+    const auto nowMs = static_cast<uint32_t>(t * 1000.0);
+    while (arrival <= t) {
+      const bool paused = scenario.pauseSeconds > 0.0 && arrival >= scenario.pauseAtSeconds &&
+                          arrival < scenario.pauseAtSeconds + scenario.pauseSeconds;
+      if (!paused) {
+        for (uint32_t sent = 0; sent < scenario.chunkFrames; sent += 120) {
+          const uint32_t frames = std::min<uint32_t>(120, scenario.chunkFrames - sent);
+          const auto bytes = sender.packet(sentFrames, frames, signal);
+          f.core.onPacket(bytes.data(), bytes.size(), nowMs);
+          sentFrames += frames;
+        }
+      }  // In einer Pause läuft der Index wie beim echten Sender nicht weiter.
+      // Sollzeit des nächsten Schubs plus Zufall; ein Spike verzögert ihn, danach kommt alles geballt nach.
+      double due = (sentFrames + scenario.chunkFrames) / (kRate * (1.0 + scenario.driftPpm * 1e-6));
+      if (scenario.pauseSeconds > 0.0 && arrival >= scenario.pauseAtSeconds) due += scenario.pauseSeconds;
+      due += jitter(random) * 1e-3;
+      if (scenario.spikeEverySeconds > 0.0 && t >= nextSpike) {
+        due += scenario.spikeMs * 1e-3;
+        nextSpike += scenario.spikeEverySeconds;
+      }
+      arrival = std::max(arrival + 1e-6, due);
+    }
+
+    f.core.render(block.data(), kEspBlock, nowMs);
+    // Die erste Sekunde (Einblenden) zählt nicht. Der Vorwert läuft aber mit, sonst wäre der erste Vergleich falsch.
+    for (uint32_t n = 0; n < kEspBlock; ++n) {
+      if (rendered > static_cast<uint64_t>(kRate)) {
+        result.maxStep = std::max(result.maxStep, static_cast<double>(std::fabs(block[2 * n] - previous)));
+      }
+      previous = block[2 * n];
+    }
+    const StreamStats s = f.core.stats();
+    result.maxPpm = std::max(result.maxPpm, std::fabs(s.clockPpm));
+    if (t < scenario.seconds / 2.0) result.underrunsSecondHalf = s.underruns;  // Stand zur Halbzeit
+  }
+
+  const StreamStats s = f.core.stats();
+  result.underrunsSecondHalf = s.underruns - result.underrunsSecondHalf;
+  result.underruns = s.underruns;
+  result.concealed = s.concealedFrames;
+  result.finalTargetMs = s.targetFrames * 1000.0 / kRate;
+  result.finalFillMs = s.fillFrames * 1000.0 / kRate;
+  return result;
+}
+
+DspParams autoParams() {
+  DspParams p = Fixture::neutral();
+  p.autoLatency = true;
+  return p;
+}
+
+void testAutoLatencyGoesDownOnGoodNetwork() {
+  std::printf("Automatik: Sinkt bei gutem Netz, ohne Knacken\n");
+  Fixture f(autoParams());
+  FakeSender sender(1);
+  AutoScenario scenario;
+  const AutoResult r = runAutoScenario(f, scenario, sender);
+  std::printf("  Ziel %.0f ms, Puffer %.1f ms, Aussetzer %u, größter Schritt %.4f, höchstens %.0f ppm\n", r.finalTargetMs,
+              r.finalFillMs, r.underruns, r.maxStep, r.maxPpm);
+  CHECK(r.finalTargetMs <= 9.0, "Ziel blieb bei %.0f ms", r.finalTargetMs);
+  CHECK(r.underruns == 0, "Aussetzer: %u", r.underruns);
+  CHECK(r.concealed == 0, "verdeckt: %u", r.concealed);
+  // Sinus 440 Hz, Amplitude 0,5: mehr als dieser Schritt wäre ein Sprung im Ton.
+  CHECK(r.maxStep < 0.032, "Sprung im Ton: %.4f", r.maxStep);
+  CHECK(r.maxPpm < 800.0, "Tonhöhe: %.0f ppm", r.maxPpm);
+}
+
+void testAutoLatencyAdaptsToSpikes() {
+  std::printf("Automatik: Geht bei wiederkehrenden Funkhängern hoch und bleibt stabil\n");
+  Fixture f(autoParams());
+  FakeSender sender(1);
+  AutoScenario scenario;
+  scenario.seconds = 600.0;
+  scenario.spikeMs = 14.0;
+  scenario.spikeEverySeconds = 7.0;
+  const AutoResult r = runAutoScenario(f, scenario, sender);
+  std::printf("  Ziel %.0f ms, Aussetzer gesamt %u, in der zweiten Hälfte %u\n", r.finalTargetMs, r.underruns,
+              r.underrunsSecondHalf);
+  CHECK(r.finalTargetMs >= 14.0, "Ziel zu niedrig: %.0f ms", r.finalTargetMs);
+  CHECK(r.finalTargetMs <= 30.0, "Ziel unnötig hoch: %.0f ms", r.finalTargetMs);
+  CHECK(r.underrunsSecondHalf == 0, "immer noch Aussetzer: %u", r.underrunsSecondHalf);
+}
+
+void testAutoLatencyFindsBurstySenders() {
+  std::printf("Automatik: Findet die Grenze für Sender mit großen Schüben\n");
+  for (const uint32_t chunk : {480u, 960u}) {
+    Fixture f(autoParams());
+    FakeSender sender(1);
+    AutoScenario scenario;
+    scenario.chunkFrames = chunk;
+    const AutoResult r = runAutoScenario(f, scenario, sender);
+    const double chunkMs = chunk * 1000.0 / kRate;
+    std::printf("  Schub %.0f ms: Ziel %.0f ms, Aussetzer %u\n", chunkMs, r.finalTargetMs, r.underruns);
+    CHECK(r.finalTargetMs >= chunkMs, "Ziel %.0f ms unter der Schubgröße", r.finalTargetMs);
+    CHECK(r.finalTargetMs <= chunkMs + 10.0, "Ziel %.0f ms unnötig hoch", r.finalTargetMs);
+    CHECK(r.underrunsSecondHalf == 0, "Aussetzer in Hälfte zwei: %u", r.underrunsSecondHalf);
+  }
+}
+
+void testAutoLatencyIgnoresSenderPause() {
+  std::printf("Automatik: Musikpause ist kein Aussetzer\n");
+  Fixture f(autoParams());
+  FakeSender sender(1);
+  AutoScenario scenario;
+  scenario.seconds = 90.0;
+  scenario.pauseAtSeconds = 70.0;
+  scenario.pauseSeconds = 1.0;  // kurz genug, dass der Sender aktiv bleibt
+  const AutoResult r = runAutoScenario(f, scenario, sender);
+  std::printf("  Ziel %.0f ms, Aussetzer %u\n", r.finalTargetMs, r.underruns);
+  CHECK(r.underruns == 0, "Pause als Aussetzer gezählt: %u", r.underruns);
+  CHECK(r.finalTargetMs <= 9.0, "Pause hat das Ziel erhöht: %.0f ms", r.finalTargetMs);
+}
+
+void testAutoLatencyStartsOverForNewSender() {
+  std::printf("Automatik: Neuer Sender beginnt wieder sicher\n");
+  Fixture f(autoParams());
+  AutoScenario scenario;
+  scenario.seconds = 90.0;
+  const AutoResult first = runAutoScenario(f, scenario, FakeSender(1));
+  CHECK(first.finalTargetMs <= 9.0, "Vorlauf blieb bei %.0f ms", first.finalTargetMs);
+
+  // Der erste Sender meldet sich ab, damit der zweite sofort übernehmen darf.
+  PacketHeader header{kMagicAudio, kProtocolVersion, 1, 0, 2, kRate, 1, 0};
+  f.core.onPacket(reinterpret_cast<const uint8_t*>(&header), sizeof(header), 90000);
+  std::vector<float> block(96);
+  f.core.render(block.data(), 48, 90001);
+
+  const auto bytes = FakeSender(2).packet(0, 120, sineAt(440.0));
+  f.core.onPacket(bytes.data(), bytes.size(), 90002);
+  f.core.render(block.data(), 48, 90003);
+  const double targetMs = f.core.stats().targetFrames * 1000.0 / kRate;
+  std::printf("  Ziel danach %.0f ms\n", targetMs);
+  CHECK(std::fabs(targetMs - 20.0) < 0.5, "Ziel %.0f ms statt 20 ms", targetMs);
+}
+
+void testManualLatencyStaysFixed() {
+  std::printf("Fester Puffer bleibt fest\n");
+  DspParams params = autoParams();
+  params.autoLatency = false;
+  params.latencyMs = 25;
+  Fixture f(params);
+  FakeSender sender(1);
+  AutoScenario scenario;
+  scenario.seconds = 30.0;
+  const AutoResult r = runAutoScenario(f, scenario, sender);
+  CHECK(std::fabs(r.finalTargetMs - 25.0) < 0.5, "Ziel %.0f ms", r.finalTargetMs);
+}
+
+void testLatencyChangeWhilePlaying() {
+  std::printf("Latenz im Betrieb ändern\n");
+  DspParams params = Fixture::neutral();
+  Fixture f(params);
+  FakeSender sender(1);
+  const auto signal = sineAt(440.0);
+  std::vector<float> block(kBlock * 2);
+  uint32_t sent = 0;
+  for (uint64_t rendered = 0; rendered < 4 * kRate; rendered += kBlock) {
+    const auto nowMs = static_cast<uint32_t>(rendered * 1000 / kRate);
+    if (rendered >= 2 * kRate && params.latencyMs == 40) {
+      params.latencyMs = 150;
+      f.core.setParams(params);
+    }
+    while (sent + kFramesPerPacket <= rendered) {
+      const auto bytes = sender.packet(sent, kFramesPerPacket, signal);
+      f.core.onPacket(bytes.data(), bytes.size(), nowMs);
+      sent += kFramesPerPacket;
+    }
+    f.core.render(block.data(), kBlock, nowMs);
+  }
+  const StreamStats s = f.core.stats();
+  const double fillMs = s.fillFrames * 1000.0 / kRate;
+  std::printf("  Puffer nach Umstellung: %.1f ms\n", fillMs);
+  CHECK(s.state == StreamState::Playing, "Zustand %d", static_cast<int>(s.state));
+  CHECK(std::fabs(fillMs - 150.0) < 10.0, "Puffer bei %.1f ms", fillMs);
+}
+
+void testPacketLossConcealment() {
+  std::printf("Paketverlust wird verdeckt, ohne Sprung im Signal\n");
+  Fixture f;
+  FakeSender sender(1);
+  RunOptions options;
+  options.dropEvery = 100;
+  options.seconds = 5.0;
+  const auto output = runStream(f, sender, options, sineAt(200.0));
+  const StreamStats s = f.core.stats();
+  std::printf("  verdeckte Frames: %u, Aussetzer: %u\n", s.concealedFrames, s.underruns);
+  CHECK(s.concealedFrames > 0, "Verlust wurde nicht bemerkt");
+  CHECK(s.underruns == 0, "Einzelverlust darf kein Rebuffering auslösen");
+  // Größter Sprung von Sample zu Sample. Ein 200-Hz-Sinus mit 0,5 Amplitude macht höchstens 0,013;
+  // Ein harter Abriss auf Null wäre bis zu 0,5.
+  float largestStep = 0.f;
+  for (size_t i = kRate; i + 1 < output.size(); ++i) {
+    largestStep = std::max(largestStep, std::fabs(output[i + 1] - output[i]));
+  }
+  std::printf("  größter Sprung: %.3f\n", largestStep);
+  CHECK(largestStep < 0.1f, "Sprung %.3f klingt wie ein Knacken", largestStep);
+}
+
+void testReordering() {
+  std::printf("Vertauschte und doppelte Pakete\n");
+  Fixture f;
+  FakeSender sender(1);
+  std::vector<float> block(kBlock * 2);
+  const auto signal = sineAt(440.0);
+  uint32_t sent = 0;
+  uint32_t nowMs = 0;
+  // Immer zwei Pakete vertauscht, außerdem jedes doppelt.
+  for (uint64_t rendered = 0; rendered < 2 * kRate; rendered += kBlock) {
+    nowMs = static_cast<uint32_t>(rendered * 1000 / kRate);
+    while (sent + 2 * kFramesPerPacket <= rendered) {
+      const auto second = sender.packet(sent + kFramesPerPacket, kFramesPerPacket, signal);
+      const auto first = sender.packet(sent, kFramesPerPacket, signal);
+      f.core.onPacket(second.data(), second.size(), nowMs);
+      f.core.onPacket(first.data(), first.size(), nowMs);
+      f.core.onPacket(first.data(), first.size(), nowMs);
+      sent += 2 * kFramesPerPacket;
+    }
+    f.core.render(block.data(), kBlock, nowMs);
+  }
+  const StreamStats s = f.core.stats();
+  CHECK(s.concealedFrames == 0, "verdeckt: %u", s.concealedFrames);
+  CHECK(s.underruns == 0, "Aussetzer: %u", s.underruns);
+}
+
+void testSenderArbitration() {
+  std::printf("Zwei Sender: Der erste behält das Gerät\n");
+  Fixture f;
+  FakeSender first(11);
+  FakeSender second(22);
+  const auto signal = sineAt(440.0);
+  std::vector<float> block(kBlock * 2);
+
+  auto a = first.packet(0, kFramesPerPacket, signal);
+  f.core.onPacket(a.data(), a.size(), 0);
+  f.core.render(block.data(), kBlock, 0);  // Audio-Task quittiert den Sitzungswechsel
+  CHECK(f.core.stats().senderId == 11, "aktiv: %u", f.core.stats().senderId);
+
+  auto b = second.packet(0, kFramesPerPacket, signal);
+  const auto rejected = f.core.onPacket(b.data(), b.size(), 100);
+  CHECK(rejected == AudioCore::PacketResult::Ignored, "zweiter Sender wurde angenommen");
+  CHECK(f.core.stats().rejectedPackets == 1, "abgewiesen: %u", f.core.stats().rejectedPackets);
+
+  // Nach dem Timeout darf der zweite übernehmen.
+  f.core.onPacket(b.data(), b.size(), 700);
+  f.core.render(block.data(), kBlock, 700);
+  CHECK(f.core.stats().senderId == 22, "aktiv: %u", f.core.stats().senderId);
+
+  // Stop gibt sofort frei.
+  PacketHeader stop{kMagicAudio, kProtocolVersion, 1, 0, 2, kRate, 22, 240};
+  const auto result = f.core.onPacket(reinterpret_cast<const uint8_t*>(&stop), sizeof(stop), 710);
+  CHECK(result == AudioCore::PacketResult::Stopped, "Stop nicht erkannt");
+  auto c = first.packet(0, kFramesPerPacket, signal);
+  f.core.onPacket(c.data(), c.size(), 711);
+  f.core.render(block.data(), kBlock, 711);
+  CHECK(f.core.stats().senderId == 11, "aktiv: %u", f.core.stats().senderId);
+}
+
+void testMalformedPackets() {
+  std::printf("Kaputte Pakete werden sicher verworfen\n");
+  Fixture f;
+  std::vector<uint8_t> junk(100, 0xAB);
+  f.core.onPacket(junk.data(), junk.size(), 0);
+  f.core.onPacket(junk.data(), 3, 0);
+
+  // Falsche Abtastrate, ungerade Nutzdatenlänge, ungültiges Format
+  PacketHeader header{kMagicAudio, kProtocolVersion, 0, 0, 2, 12345, 1, 0};
+  std::vector<uint8_t> packet(sizeof(header) + 8);
+  std::memcpy(packet.data(), &header, sizeof(header));
+  f.core.onPacket(packet.data(), packet.size(), 0);
+  header.sampleRate = kRate;
+  std::memcpy(packet.data(), &header, sizeof(header));
+  f.core.onPacket(packet.data(), sizeof(header) + 3, 0);
+  header.format = 9;
+  std::memcpy(packet.data(), &header, sizeof(header));
+  f.core.onPacket(packet.data(), packet.size(), 0);
+  header.format = 0;
+  header.channels = 7;
+  std::memcpy(packet.data(), &header, sizeof(header));
+  f.core.onPacket(packet.data(), packet.size(), 0);
+
+  CHECK(f.core.stats().malformedPackets == 6, "gezählt: %u", f.core.stats().malformedPackets);
+  CHECK(f.core.stats().senderId == 0, "kaputtes Paket hat das Gerät belegt");
+}
+
+void testFrameIndexWraparound() {
+  std::printf("Überlauf von frameIndex\n");
+  Fixture f;
+  FakeSender sender(1);
+  const auto signal = sineAt(440.0);
+  std::vector<float> block(kBlock * 2);
+  uint32_t index = 0xFFFFFFFFu - 48000u;  // läuft nach 1 s über
+  uint32_t sentTotal = 0;
+  for (uint64_t rendered = 0; rendered < 3 * kRate; rendered += kBlock) {
+    const uint32_t nowMs = static_cast<uint32_t>(rendered * 1000 / kRate);
+    while (sentTotal + kFramesPerPacket <= rendered) {
+      const auto bytes = sender.packet(index, kFramesPerPacket, signal);
+      f.core.onPacket(bytes.data(), bytes.size(), nowMs);
+      index += kFramesPerPacket;
+      sentTotal += kFramesPerPacket;
+    }
+    f.core.render(block.data(), kBlock, nowMs);
+  }
+  const StreamStats s = f.core.stats();
+  CHECK(s.state == StreamState::Playing, "Zustand %d", static_cast<int>(s.state));
+  CHECK(s.underruns == 0 && s.resyncs == 0, "Aussetzer %u, Sprünge %u", s.underruns, s.resyncs);
+}
+
+void testEqualizerResponse() {
+  std::printf("EQ trifft die eingestellten Pegel\n");
+  // +6 dB bei 1 kHz: Mittenfrequenz muss etwa 6 dB gewinnen, 100 Hz nahezu unverändert bleiben.
+  DspParams params = Fixture::neutral();
+  params.eqGainsDb[5] = 6.f;
+  params.limiter = false;
+
+  auto measure = [&](double hz) {
+    Fixture f(params);
+    FakeSender sender(1);
+    const auto output = runStream(f, sender, {}, sineAt(hz, 0.25));
+    return 20.0 * std::log10(rms(output, kRate, output.size()) / (0.25 / std::sqrt(2.0)));
+  };
+  const double at1k = measure(1000.0);
+  const double at100 = measure(100.0);
+  std::printf("  1 kHz: %+.2f dB, 100 Hz: %+.2f dB\n", at1k, at100);
+  CHECK(std::fabs(at1k - 6.0) < 0.3, "1 kHz bei %.2f dB", at1k);
+  CHECK(std::fabs(at100) < 0.3, "100 Hz bei %.2f dB", at100);
+}
+
+void testLimiter() {
+  std::printf("Limiter verhindert Übersteuerung\n");
+  DspParams params = Fixture::neutral();
+  params.limiter = true;
+  params.preampDb = 12.f;  // Sinus mit 0,9 wird rechnerisch 3,6
+  Fixture f(params);
+  FakeSender sender(1);
+  const auto output = runStream(f, sender, {}, sineAt(440.0, 0.9));
+  float peak = 0.f;
+  for (const float value : output) peak = std::max(peak, std::fabs(value));
+  CHECK(peak <= 0.971f, "Spitze %.3f", peak);
+  CHECK(peak > 0.9f, "Spitze %.3f: Limiter drückt zu stark", peak);
+}
+
+void testVolumeAndMute() {
+  std::printf("Lautstärke, Stumm, Balance, Mono\n");
+  DspParams params = Fixture::neutral();
+  params.volume = 0.5f;
+  {
+    Fixture f(params);
+    FakeSender sender(1);
+    const auto output = runStream(f, sender, {}, sineAt(1000.0));
+    const double ratio = rms(output, kRate, output.size()) / (0.5 / std::sqrt(2.0));
+    CHECK(std::fabs(ratio - 0.125) < 0.005, "Faktor %.4f statt 0,125", ratio);
+  }
+  params.volume = 1.f;
+  params.muted = true;
+  {
+    Fixture f(params);
+    FakeSender sender(1);
+    const auto output = runStream(f, sender, {}, sineAt(1000.0));
+    CHECK(rms(output, kRate, output.size()) < 1e-6, "Stumm ist nicht stumm");
+  }
+  params.muted = false;
+  params.balance = 1.f;  // ganz rechts: linker Kanal aus
+  {
+    Fixture f(params);
+    FakeSender sender(1);
+    const auto output = runStream(f, sender, {}, sineAt(1000.0));
+    CHECK(rms(output, kRate, output.size()) < 1e-6, "Balance rechts: links nicht aus");
+  }
+}
+
+void testTestTone() {
+  std::printf("Testton erst links, dann rechts\n");
+  Fixture f;
+  f.core.startTestTone();
+  std::vector<float> block(kBlock * 2);
+  double energyLeftFirst = 0.0, energyRightFirst = 0.0, energyLeftSecond = 0.0, energyRightSecond = 0.0;
+  for (uint32_t rendered = 0; rendered < 2 * kRate + kRate / 5; rendered += kBlock) {
+    f.core.render(block.data(), kBlock, rendered / 48);
+    for (uint32_t n = 0; n < kBlock; ++n) {
+      const bool first = rendered < kRate;
+      (first ? energyLeftFirst : energyLeftSecond) += block[2 * n] * block[2 * n];
+      (first ? energyRightFirst : energyRightSecond) += block[2 * n + 1] * block[2 * n + 1];
+    }
+  }
+  CHECK(energyLeftFirst > 100.0 * (energyRightFirst + 1e-9), "Links zuerst: L=%f R=%f", energyLeftFirst, energyRightFirst);
+  CHECK(energyRightSecond > 100.0 * (energyLeftSecond + 1e-9), "Rechts danach: L=%f R=%f", energyLeftSecond, energyRightSecond);
+}
+
+void testPacketClockAheadOfRenderClock() {
+  std::printf("Paketzeit minimal neuer als die Zeit des Audio-Tasks\n");
+  Fixture f;
+  FakeSender sender(1);
+  const auto bytes = sender.packet(0, kFramesPerPacket, sineAt(440.0));
+  std::vector<float> block(kBlock * 2);
+  f.core.onPacket(bytes.data(), bytes.size(), 5000);
+  f.core.render(block.data(), kBlock, 5000);
+  f.core.onPacket(bytes.data(), bytes.size(), 5001);
+  f.core.render(block.data(), kBlock, 5000);  // Audio-Task hat die Uhr vor dem Paket gelesen
+  CHECK(f.core.stats().senderId == 1, "Stream fälschlich beendet");
+  CHECK(f.core.stats().state == StreamState::Buffering, "Zustand %d", static_cast<int>(f.core.stats().state));
+}
+
+void testSilentSenderReleasesDevice() {
+  std::printf("Schweigender Sender gibt das Gerät wieder frei\n");
+  Fixture f;
+  FakeSender sender(1);
+  runStream(f, sender, {}, sineAt(440.0));
+  CHECK(f.core.stats().state == StreamState::Playing, "spielt nicht");
+  std::vector<float> block(kBlock * 2);
+  // Runde 5 s ohne Pakete. Der Stream begann bei 0 ms, 2 s Stream sind schon gelaufen.
+  for (uint32_t ms = 2000; ms < 7000; ms += 3) f.core.render(block.data(), kBlock, ms);
+  const StreamStats s = f.core.stats();
+  CHECK(s.state == StreamState::Idle, "Zustand %d", static_cast<int>(s.state));
+  CHECK(s.senderId == 0, "Sender %u noch aktiv", s.senderId);
+  // Schweigt der Sender lange, pausiert er nur. Das darf den Aussetzer-Zähler nicht hochtreiben.
+  CHECK(s.underruns == 0, "Pause als Aussetzer gezählt: %u", s.underruns);
+}
+
+}  // namespace
+
+
+// --- Virtueller Raumklang ---
+
+// Pegel (RMS) eines Kanals aus verschachtelten Stereo-Frames.
+double channelRms(const std::vector<float>& samples, int channel, size_t fromFrame = 0) {
+  double energy = 0.0;
+  size_t count = 0;
+  for (size_t n = fromFrame; n < samples.size() / 2; ++n, ++count) energy += samples[2 * n + channel] * samples[2 * n + channel];
+  return count ? std::sqrt(energy / static_cast<double>(count)) : 0.0;
+}
+
+// Ausgeschaltet muss der Raumklang das Signal unverändert lassen: Bit für Bit.
+void testSurroundOffIsTransparent() {
+  std::printf("Raumklang aus: Signal bleibt unverändert\n");
+  VirtualSurround surround;
+  surround.configure(kRate, 0.3f);
+  std::vector<float> block(2 * kBlock);
+  for (uint32_t n = 0; n < kBlock; ++n) {
+    block[2 * n] = static_cast<float>(std::sin(n * 0.1));
+    block[2 * n + 1] = static_cast<float>(std::cos(n * 0.07));
+  }
+  const std::vector<float> original = block;
+  surround.process(block.data(), kBlock, false);
+  CHECK(block == original, "Ausgeschalteter Raumklang hat das Signal verändert");
+  CHECK(!surround.active(), "Raumklang meldet sich aktiv, obwohl er aus ist");
+}
+
+// Ein Signal nur links soll links lauter ankommen als rechts, rechts aber nicht stumm (wie echte Lautsprecher).
+// Und ein mittiges Signal muss an beiden Ohren gleich ankommen.
+void testSurroundPlacement() {
+  std::printf("Raumklang: Richtung links/rechts und Mitte\n");
+  const uint32_t frames = kRate;  // 1 s
+  std::mt19937 random(7);
+  std::uniform_real_distribution<float> noise(-0.3f, 0.3f);
+
+  VirtualSurround surround;
+  surround.configure(kRate, 0.f);  // ohne Hall, damit nur die Richtung zählt
+  std::vector<float> leftOnly(2 * frames);
+  for (uint32_t n = 0; n < frames; ++n) leftOnly[2 * n] = noise(random);
+  for (uint32_t i = 0; i < frames; i += kBlock) surround.process(leftOnly.data() + 2 * i, std::min(kBlock, frames - i), true);
+  const double left = channelRms(leftOnly, 0, kRate / 10);
+  const double right = channelRms(leftOnly, 1, kRate / 10);
+  CHECK(left > right * 1.5, "links %.3f soll deutlich lauter sein als rechts %.3f", left, right);
+  CHECK(right > left * 0.05, "rechts %.4f soll nicht stumm sein (Übersprechen wie bei Boxen)", right);
+
+  VirtualSurround centered;
+  centered.configure(kRate, 0.f);
+  std::vector<float> mono(2 * frames);
+  for (uint32_t n = 0; n < frames; ++n) mono[2 * n] = mono[2 * n + 1] = noise(random);
+  for (uint32_t i = 0; i < frames; i += kBlock) centered.process(mono.data() + 2 * i, std::min(kBlock, frames - i), true);
+  double maxDiff = 0.0;
+  for (uint32_t n = kRate / 10; n < frames; ++n) maxDiff = std::max(maxDiff, static_cast<double>(std::fabs(mono[2 * n] - mono[2 * n + 1])));
+  CHECK(maxDiff < 1e-5, "Mitte soll an beiden Ohren gleich sein, Abweichung %.6f", maxDiff);
+
+  // Pegel etwa wie ohne Raumklang (±6 dB), damit das Einschalten nicht erschreckt.
+  const double inRms = 0.3 / std::sqrt(3.0);
+  const double outRms = channelRms(mono, 0, kRate / 10);
+  CHECK(outRms > inRms * 0.5 && outRms < inRms * 2.0, "Pegel Mitte %.3f statt etwa %.3f", outRms, inRms);
+
+  // Klangbalance: Bass (< 500 Hz) und Höhen (> 4 kHz) gegenüber dem Eingang höchstens ±4 dB verschoben.
+  const auto bandLevels = [](const std::vector<float>& samples, int stride, int channel) {
+    const float lowCoeff = 1.f - std::exp(-2.f * static_cast<float>(kPi) * 500.f / kRate);
+    const float highCoeff = 1.f - std::exp(-2.f * static_cast<float>(kPi) * 4000.f / kRate);
+    float low = 0.f, highLp = 0.f;
+    double lowEnergy = 0.0, highEnergy = 0.0;
+    const size_t frames = samples.size() / stride;
+    for (size_t n = 0; n < frames; ++n) {
+      const float x = samples[stride * n + channel];
+      low += lowCoeff * (x - low);
+      highLp += highCoeff * (x - highLp);
+      if (n < kRate / 10) continue;
+      lowEnergy += low * low;
+      highEnergy += (x - highLp) * (x - highLp);
+    }
+    return std::pair<double, double>(lowEnergy, highEnergy);
+  };
+  std::vector<float> input(2 * frames);
+  std::mt19937 again(11);
+  for (uint32_t n = 0; n < frames; ++n) input[2 * n] = input[2 * n + 1] = noise(again);
+  std::vector<float> processed = input;
+  VirtualSurround tilt;
+  tilt.configure(kRate, 0.f);
+  for (uint32_t i = 0; i < frames; i += kBlock) tilt.process(processed.data() + 2 * i, std::min(kBlock, frames - i), true);
+  const auto [inLow, inHigh] = bandLevels(input, 2, 0);
+  const auto [outLow, outHigh] = bandLevels(processed, 2, 0);
+  const double tiltDb = 10.0 * std::log10((outHigh / outLow) / (inHigh / inLow));
+  std::printf("  Höhen gegenüber Bass: %+.1f dB\n", tiltDb);
+  CHECK(std::fabs(tiltDb) < 4.0, "Klang um %.1f dB verbogen", tiltDb);
+}
+
+// Vollaussteuerung mit Hall: nichts darf explodieren, kein NaN, und nach dem Signal klingt der Hall aus.
+void testSurroundStableAndDecays() {
+  std::printf("Raumklang: stabil bei Vollaussteuerung, Hall klingt aus\n");
+  VirtualSurround surround;
+  surround.configure(kRate, 1.f);
+  std::mt19937 random(3);
+  std::uniform_real_distribution<float> noise(-1.f, 1.f);
+  std::vector<float> block(2 * kBlock);
+  float peak = 0.f;
+  bool finite = true;
+  for (uint32_t i = 0; i < kRate * 2; i += kBlock) {
+    for (auto& sample : block) sample = noise(random);
+    surround.process(block.data(), kBlock, true);
+    for (float sample : block) {
+      finite = finite && std::isfinite(sample);
+      peak = std::max(peak, std::fabs(sample));
+    }
+  }
+  CHECK(finite, "NaN oder unendlich im Ausgang");
+  CHECK(peak < 4.f, "Spitze %.2f, der Hall schaukelt sich auf", peak);
+
+  // 1 s Stille: Der Hall (RT60 0,35 s) muss danach praktisch weg sein.
+  float tail = 0.f;
+  for (uint32_t i = 0; i < kRate; i += kBlock) {
+    std::fill(block.begin(), block.end(), 0.f);
+    surround.process(block.data(), kBlock, true);
+    if (i >= kRate * 3 / 4) for (float sample : block) tail = std::max(tail, std::fabs(sample));
+  }
+  CHECK(tail < 0.01f, "Hall nach 1 s noch bei %.4f", tail);
+}
+
+// Umschalten blendet über: kein Sprung größer als das Signal selbst hergibt.
+void testSurroundToggleIsSmooth() {
+  std::printf("Raumklang: Umschalten ohne Knacken\n");
+  VirtualSurround surround;
+  surround.configure(kRate, 0.3f);
+  const double step = 2.0 * kPi * 200.0 / kRate;  // 200 Hz, ändert sich je Frame höchstens um 0,013
+  float previous = 0.f;
+  float maxJump = 0.f;
+  uint32_t frame = 0;
+  std::vector<float> block(2 * kBlock);
+  for (int b = 0; b < 200; ++b) {
+    for (uint32_t n = 0; n < kBlock; ++n, ++frame) block[2 * n] = block[2 * n + 1] = 0.5f * static_cast<float>(std::sin(frame * step));
+    surround.process(block.data(), kBlock, (b / 50) % 2 == 1);  // alle 50 Blöcke umschalten
+    for (uint32_t n = 0; n < kBlock; ++n) {
+      maxJump = std::max(maxJump, std::fabs(block[2 * n] - previous));
+      previous = block[2 * n];
+    }
+  }
+  CHECK(maxJump < 0.05f, "Sprung %.3f beim Umschalten (Knacken)", maxJump);
+}
+
+// Rechenzeit grob messen: Auf dem Host ist das nur ein Anhaltspunkt, die echte Last zeigt der ESP selbst an.
+void testSurroundCost() {
+  std::printf("Raumklang: Rechenzeit\n");
+  VirtualSurround surround;
+  surround.configure(kRate, 0.3f);
+  std::vector<float> block(2 * 48, 0.1f);
+  const auto start = std::chrono::steady_clock::now();
+  const int blocks = 20000;  // 20 s Audio
+  for (int b = 0; b < blocks; ++b) surround.process(block.data(), 48, true);
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  std::printf("  %.2f %% eines Host-Kerns (ohne Optimierung, mit Prüfern)\n", seconds / (blocks * 48.0 / kRate) * 100.0);
+}
+
+
+// Weggehen und zurückkommen: weit weg schwaches Signal mit Funkstaus von 200 ms, bei denen danach alle gestauten
+// Pakete auf einmal ankommen (so sah es am echten Router aus). Danach wieder direkt am Router.
+// 32 Bit kommen unverändert an (bis auf die Wandlung in Float), und ein Wechsel der Bittiefe mitten im
+// Stream (so schalten die Sender bei schwachem Funk herunter) stört den Ton nicht.
+void testFormat32BitAndSwitching() {
+  std::printf("32 Bit und Wechsel 32 → 16 → 24 Bit im laufenden Stream\n");
+  Fixture f(Fixture::neutral());
+  const auto signal = sineAt(1000.0);
+  std::vector<float> block(kBlock * 2);
+  uint32_t sent = 0;
+  double energy = 0;
+  uint64_t frames = 0;
+  for (int i = 0; i < 1200; ++i) {
+    const SampleFormat format = i < 400 ? SampleFormat::S32 : (i < 800 ? SampleFormat::S16 : SampleFormat::S24);
+    FakeSender sender(1, format);
+    const auto bytes = sender.packet(sent, 128, signal);
+    f.core.onPacket(bytes.data(), bytes.size(), i * 128 * 1000 / kRate);
+    sent += 128;
+    f.core.render(block.data(), kBlock, i * 128 * 1000 / kRate);
+    if (i > 100) for (uint32_t n = 0; n < kBlock; ++n, ++frames) energy += block[2 * n] * block[2 * n];
+  }
+  const StreamStats s = f.core.stats();
+  const double rms = std::sqrt(energy / frames);
+  CHECK(s.underruns == 0 && s.concealedFrames == 0, "Wechsel hat gestört: %u Aussetzer, %u verdeckt", s.underruns, s.concealedFrames);
+  CHECK(s.malformedPackets == 0, "32-Bit-Pakete verworfen: %u", s.malformedPackets);
+  CHECK(std::fabs(rms - 0.5 / std::sqrt(2.0)) < 0.01, "Pegel %.4f", rms);
+  CHECK(s.format == static_cast<uint8_t>(SampleFormat::S24), "Format zuletzt %u", s.format);
+}
+
+void testWalkAwayAndBack() {
+  std::printf("Funk: Weggehen (schwach, 200-ms-Staus) und zurück an den Router\n");
+  Fixture f(autoParams());
+  FakeSender sender(1);
+  const auto signal = sineAt(440.0);
+  constexpr uint32_t kEspBlock = 48;
+  std::vector<float> block(kEspBlock * 2);
+  uint32_t sentFrames = 0;
+  double nextPacket = 0.0;
+  double stallUntil = -1.0;
+  double nextStall = 5.0;
+  uint32_t underrunsAtWeakStart = 0, underrunsWeakLate = 0, underrunsAtReturn = 0;
+  uint8_t packWeak = 0, packGood = 0;
+  double targetWeak = 0, targetBack = 0, fillBack = 0, worstExcessBack = 0;
+
+  const double weakFrom = 20.0, weakUntil = 140.0, end = 260.0;
+  for (uint64_t rendered = 0; rendered < static_cast<uint64_t>(end * kRate); rendered += kEspBlock) {
+    const double t = static_cast<double>(rendered) / kRate;
+    const auto nowMs = static_cast<uint32_t>(t * 1000.0);
+    const bool weak = t >= weakFrom && t < weakUntil;
+    // Signalstärke wie vom ESP gemeldet, einmal je Sekunde.
+    if (rendered % kRate < kEspBlock) f.core.setLinkRssi(weak ? -74 : -50);
+
+    if (weak && t >= nextStall) {
+      stallUntil = t + 0.2;
+      nextStall = t + 9.0;
+    }
+    // Pakete gehen pünktlich los; während eines Staus hängen sie im Router und kommen danach alle zugleich an.
+    while (nextPacket <= t && t >= stallUntil) {
+      const auto bytes = sender.packet(sentFrames, 120, signal);
+      f.core.onPacket(bytes.data(), bytes.size(), nowMs);
+      sentFrames += 120;
+      nextPacket += 120.0 / kRate;
+    }
+    f.core.render(block.data(), kEspBlock, nowMs);
+
+    const StreamStats s = f.core.stats();
+    if (t < weakFrom) underrunsAtWeakStart = s.underruns;
+    if (t < weakFrom + 30.0) underrunsWeakLate = s.underruns;  // ab 30 s im Schwachen sollte es gelernt sein
+    if (t < weakUntil) underrunsAtReturn = s.underruns;
+    if (t > weakFrom + 30.0 && t < weakUntil) { packWeak = s.packMultiplier; targetWeak = s.targetFrames * 1000.0 / kRate; }
+    if (t > end - 1.0) { packGood = s.packMultiplier; targetBack = s.targetFrames * 1000.0 / kRate; fillBack = s.fillFrames * 1000.0 / kRate; }
+    // Zurück am Router: Puffer darf nach 60 s nicht mehr weit über dem Ziel hängen (der alte 230-ms-Fehler).
+    if (t > weakUntil + 60.0) worstExcessBack = std::max(worstExcessBack, (s.fillFrames - static_cast<double>(s.targetFrames)) * 1000.0 / kRate);
+  }
+  const StreamStats s = f.core.stats();
+  const uint32_t weakLate = underrunsAtReturn - underrunsWeakLate;
+  std::printf("  schwach: Ziel %.0f ms, Paketfaktor %u, Aussetzer gesamt %u (davon nach dem Lernen %u)\n", targetWeak,
+              packWeak, underrunsAtReturn - underrunsAtWeakStart, weakLate);
+  std::printf("  zurück:  Ziel %.0f ms, Puffer %.0f ms, Paketfaktor %u, Aussetzer %u, größter Überstand %.0f ms\n",
+              targetBack, fillBack, packGood, s.underruns - underrunsAtReturn, worstExcessBack);
+  CHECK(underrunsAtWeakStart == 0, "Aussetzer schon am Router: %u", underrunsAtWeakStart);
+  CHECK(underrunsAtReturn - underrunsAtWeakStart <= 2, "zu viele Aussetzer beim Weggehen: %u", underrunsAtReturn - underrunsAtWeakStart);
+  CHECK(weakLate == 0, "nach dem Lernen weiter Aussetzer: %u", weakLate);
+  CHECK(targetWeak >= 200.0, "Ziel %.0f ms deckt die 200-ms-Staus nicht", targetWeak);
+  CHECK(packWeak == 2, "bei schwachem Funk Paketfaktor %u statt 2", packWeak);
+  CHECK(targetBack <= 15.0, "zurück am Router noch %.0f ms Ziel", targetBack);
+  CHECK(packGood == 1, "am Router Paketfaktor %u statt 1", packGood);
+  CHECK(s.underruns - underrunsAtReturn == 0, "Aussetzer nach der Rückkehr: %u", s.underruns - underrunsAtReturn);
+  CHECK(worstExcessBack < 25.0, "Puffer hing %.0f ms über dem Ziel", worstExcessBack);
+}
+
+
+// Nachfordern: Eine Lücke wird erkannt und genau einmal gemeldet, nach 30 ms erneut, wenn sie noch offen ist.
+// Kommt das Paket nach, ist der Ton vollständig (keine Verdeckung).
+void testNackRecoversLoss() {
+  std::printf("Nachfordern: Lücke erkennen, nachliefern, kein hörbarer Verlust\n");
+  DspParams params = Fixture::neutral();
+  params.latencyMs = 60;  // genug Zeit für eine Nachlieferung
+  Fixture f(params);
+  FakeSender sender(1);
+  const auto signal = sineAt(440.0);
+  std::vector<float> block(kBlock * 2);
+  uint32_t ms = 0, sent = 0, retried = 0;
+  uint32_t senderId = 0;
+  NackRange ranges[kMaxNackRanges];
+  std::vector<std::pair<uint32_t, uint32_t>> requested;
+  for (int i = 0; i < 800; ++i, sent += 120) {
+    const bool lost = i % 50 == 25;  // jedes 50. Paket geht verloren
+    if (!lost) {
+      const auto bytes = sender.packet(sent, 120, signal);
+      f.core.onPacket(bytes.data(), bytes.size(), ms);
+    }
+    const size_t count = f.core.collectNacks(ranges, kMaxNackRanges, ms, senderId);
+    for (size_t k = 0; k < count; ++k) {
+      requested.emplace_back(ranges[k].start, ranges[k].frames);
+      // Sender liefert nach (eine Runde später, wie über das Netz)
+      const auto again = sender.packet(ranges[k].start, ranges[k].frames, signal);
+      f.core.onPacket(again.data(), again.size(), ms + 3);
+    }
+    ms = static_cast<uint32_t>((sent + 120) * 1000ull / kRate);
+    f.core.render(block.data(), kBlock, ms);
+  }
+  // Gegenprobe: eine Lücke ohne Nachlieferung wird nach 30 ms noch einmal angefragt, höchstens 3-mal.
+  for (int i = 0; i < 3; ++i, sent += 120) {
+    if (i == 1) continue;
+    const auto bytes = sender.packet(sent, 120, signal);
+    f.core.onPacket(bytes.data(), bytes.size(), ms);
+  }
+  for (uint32_t t = 0; t < 200; t += 5) {
+    const size_t count = f.core.collectNacks(ranges, kMaxNackRanges, ms + t, senderId);
+    retried += static_cast<uint32_t>(count);
+  }
+  const StreamStats s = f.core.stats();
+  std::printf("  %zu Lücken gemeldet, verdeckt %u Frames, Wiederholungen ohne Antwort %u\n", requested.size(), s.concealedFrames, retried);
+  CHECK(requested.size() == 16, "statt 16 Lücken %zu gemeldet", requested.size());
+  bool exact = true;
+  for (const auto& r : requested) {
+    if (!(r.second == 120 && r.first % 6000 == 3000)) std::printf("  unerwartet: ab %u, %u Frames\n", r.first, r.second);
+    exact = exact && r.second == 120 && r.first % 6000 == 3000;
+  }
+  CHECK(exact, "Lückengrenzen falsch");
+  CHECK(senderId == 1, "Senderkennung %u", senderId);
+  CHECK(s.concealedFrames == 0, "trotz Nachlieferung %u Frames verdeckt", s.concealedFrames);
+  CHECK(retried >= 2 && retried <= 3, "offene Lücke %u-mal angefragt statt 2–3", retried);
+}
+
+int main() {
+  testTransparentLevel();
+  testFormat24Bit();
+  testResamplerQuality();
+  testDriftTracking();
+  testBurstyArrival();
+  testNoPitchShiftAtStart();
+  testLowLatencyTarget();
+  testAutoLatencyGoesDownOnGoodNetwork();
+  testAutoLatencyAdaptsToSpikes();
+  testAutoLatencyFindsBurstySenders();
+  testAutoLatencyIgnoresSenderPause();
+  testAutoLatencyStartsOverForNewSender();
+  testManualLatencyStaysFixed();
+  testLatencyChangeWhilePlaying();
+  testPacketLossConcealment();
+  testReordering();
+  testSenderArbitration();
+  testMalformedPackets();
+  testFrameIndexWraparound();
+  testEqualizerResponse();
+  testLimiter();
+  testVolumeAndMute();
+  testTestTone();
+  testPacketClockAheadOfRenderClock();
+  testSilentSenderReleasesDevice();
+  testFormat32BitAndSwitching();
+  testNackRecoversLoss();
+  testWalkAwayAndBack();
+  testSurroundOffIsTransparent();
+  testSurroundPlacement();
+  testSurroundStableAndDecays();
+  testSurroundToggleIsSmooth();
+  testSurroundCost();
+
+  if (failures > 0) {
+    std::printf("\n%d Prüfungen fehlgeschlagen\n", failures);
+    return 1;
+  }
+  std::printf("\nAlle Prüfungen bestanden\n");
+  return 0;
+}

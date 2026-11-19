@@ -1,0 +1,15 @@
+firmware/.pio/
+firmware/src/web_page.h
+*.o
+bin/
+build/
+obj/
+.gradle/
+__pycache__/
+local.properties
+# Android-Zwischenstände und fertige Pakete (liegen unter ~/Coding/Dateien/skyaudio)
+.kotlin/
+*.apk
+# Windows-Bau und Starttest
+publish/
+smoke/

@@ -1,0 +1,1057 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SkyAudio</title>
+<style>
+/* Farben der Noctalia-Palette, damit die Oberfläche zum Rest von SkyOS passt. */
+:root{--primary:#74c7ec;--secondary:#89b4fa;--tertiary:#89dceb;--error:#f38ba8;--surface:#1e1e2e;--variant:#313244;
+--on:#cdd6f4;--muted:#a6adc8;--outline:#4a4d5c;--warn:#f9c784;--r:16px;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1000px 500px at 50% -120px,#2b3a55,transparent),var(--surface);min-height:100vh;
+color:var(--on);font:15px/1.45 system-ui,"Noto Sans",sans-serif}
+main{max-width:760px;margin:auto;padding:16px;display:grid;gap:14px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 4px 0}
+h1{margin:0;font-size:22px;font-weight:700}
+h2{margin:0 0 12px;font-size:15px;font-weight:700;color:var(--primary)}
+h3{margin:14px 0 6px;font-size:13px;color:var(--muted);font-weight:600}
+.card{background:color-mix(in srgb,var(--variant) 55%,transparent);border:1px solid color-mix(in srgb,var(--outline) 45%,transparent);
+border-radius:var(--r);padding:16px;backdrop-filter:blur(14px)}
+.pill{display:inline-flex;gap:6px;align-items:center;padding:4px 12px;border-radius:99px;background:var(--variant);font-size:13px}
+.pill::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.pill.ok::before{background:#a6e3a1}.pill.play::before{background:var(--primary)}.pill.warn::before{background:var(--warn)}.pill.err::before{background:var(--error)}
+.row{display:flex;align-items:center;gap:10px;margin:8px 0;flex-wrap:wrap}
+.row>label:first-child:not(.switch){flex:0 0 130px;color:var(--muted);font-size:13px}
+.row>input[type=range],.row>input[type=text],.row>input[type=password],.row>select{flex:1;min-width:120px}
+.value{min-width:58px;text-align:right;font-variant-numeric:tabular-nums;font-size:13px}
+/* Schieberegler: schmale Glasrinne, die ab dem Nullpunkt (bzw. vom Minimum) in Primärfarbe gefüllt ist, und ein
+   runder Knopf mit leuchtendem Rand. --a/--b (0..1) setzt paintSlider() im Skript; der Versatz von 9px
+   (halber Knopf) sorgt dafür, dass die Füllung genau unter der Knopfmitte endet. */
+input[type=range]{--a:0;--b:0;--knob:18px;--rail:color-mix(in srgb,var(--outline) 70%,var(--surface));-webkit-appearance:none;appearance:none;background:transparent;height:28px;margin:0;cursor:pointer;
+touch-action:pan-y}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:99px;background:var(--track)}
+input[type=range]::-moz-range-track{height:6px;border-radius:99px;background:var(--track)}
+/* --ao/--bo (0/1): Beginnt die Füllung am Minimum bzw. endet sie am Maximum, reicht sie bis an den Rand der Rinne
+   statt nur bis unter die Knopfmitte; sonst bliebe links ein Stück ohne Blau. */
+input[type=range]{--ao:1;--bo:1;--from:calc(var(--knob)/2 * var(--ao) + (100% - var(--knob)) * var(--a));
+--to:calc(var(--knob)/2 + (100% - var(--knob)) * var(--b) + var(--knob)/2 * (1 - var(--bo)));
+--track:linear-gradient(90deg,var(--rail) var(--from),var(--secondary) var(--from),
+var(--primary) var(--to),var(--rail) var(--to))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;box-sizing:border-box;width:var(--knob);height:var(--knob);margin-top:calc(3px - var(--knob)/2);
+border-radius:50%;background:var(--on);border:3px solid var(--primary);box-shadow:0 0 0 0 color-mix(in srgb,var(--primary) 35%,transparent),
+0 2px 6px #0006;transition:box-shadow .15s,transform .15s}
+input[type=range]::-moz-range-thumb{box-sizing:border-box;width:var(--knob);height:var(--knob);border-radius:50%;background:var(--on);border:3px solid var(--primary);
+box-shadow:0 0 0 0 color-mix(in srgb,var(--primary) 35%,transparent),0 2px 6px #0006;transition:box-shadow .15s,transform .15s}
+input[type=range]:hover::-webkit-slider-thumb{box-shadow:0 0 0 6px color-mix(in srgb,var(--primary) 22%,transparent),0 2px 6px #0006}
+input[type=range]:hover::-moz-range-thumb{box-shadow:0 0 0 6px color-mix(in srgb,var(--primary) 22%,transparent),0 2px 6px #0006}
+input[type=range]:active::-webkit-slider-thumb{transform:scale(1.15);box-shadow:0 0 0 8px color-mix(in srgb,var(--primary) 30%,transparent),0 2px 6px #0006}
+input[type=range]:active::-moz-range-thumb{transform:scale(1.15);box-shadow:0 0 0 8px color-mix(in srgb,var(--primary) 30%,transparent),0 2px 6px #0006}
+input[type=range]:focus-visible{outline:none}
+input[type=range]:focus-visible::-webkit-slider-thumb{outline:2px solid var(--primary);outline-offset:2px}
+input[type=range]:focus-visible::-moz-range-thumb{outline:2px solid var(--primary);outline-offset:2px}
+input[type=range]:disabled{opacity:.45;cursor:default}
+input[type=text],input[type=password],input[type=number],select{background:var(--surface);color:var(--on);border:1px solid var(--outline);
+border-radius:10px;padding:8px 10px;font:inherit}
+/* Eigener Pfeil: Die Standarddarstellung ignoriert je nach Browser die Farben und wird unlesbar. */
+select{appearance:none;-webkit-appearance:none;padding-right:30px;background-repeat:no-repeat;background-position:right 11px center;
+background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23a6adc8'/%3E%3C/svg%3E")}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+button{background:var(--variant);color:var(--on);border:1px solid var(--outline);border-radius:10px;padding:8px 14px;font:inherit;cursor:pointer;
+min-height:38px;transition:transform .12s}
+button:hover{border-color:var(--primary)}button:active{transform:scale(.97)}
+button.primary{background:var(--primary);color:#1e1e2e;border-color:transparent;font-weight:600}
+button.danger{color:var(--error)}
+button.icon{padding:4px 10px;min-height:32px}
+.switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:14px}
+.switch input{accent-color:var(--primary);width:18px;height:18px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.stat{background:color-mix(in srgb,var(--surface) 60%,transparent);border-radius:12px;padding:10px}
+.stat b{display:block;font-size:17px;font-variant-numeric:tabular-nums}.stat span{font-size:12px;color:var(--muted)}
+.meter{height:8px;background:var(--surface);border-radius:4px;overflow:hidden;margin:4px 0}
+.meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--primary),var(--tertiary))}
+/* Keine CSS-Übergänge: Die Pegel kommen ~30-mal pro Sekunde, geglättet wird im Skript (animateMeters). */
+#eqBands{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:2px;margin:8px 0}
+.band{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;color:var(--muted)}
+.band input{writing-mode:vertical-lr;direction:rtl;width:28px;height:150px;margin:0}
+/* Senkrechte EQ-Regler: Rinne und Füllung laufen von unten nach oben, der Knopf sitzt mittig auf der Rinne. */
+.band input::-webkit-slider-runnable-track{width:6px;height:auto}
+.band input::-webkit-slider-thumb{margin-top:0;margin-left:calc(3px - var(--knob)/2)}
+.band input::-moz-range-track{width:6px;height:auto}
+.band input{--track:linear-gradient(0deg,var(--rail) var(--from),var(--secondary) var(--from),
+var(--primary) var(--to),var(--rail) var(--to))}
+.band output{color:var(--on);font-variant-numeric:tabular-nums}
+canvas{width:100%;height:110px;display:block;border-radius:10px;background:color-mix(in srgb,var(--surface) 70%,transparent)}
+.list{display:grid;gap:6px;margin:8px 0}
+.item{display:flex;align-items:center;gap:8px;justify-content:space-between;background:color-mix(in srgb,var(--surface) 60%,transparent);
+padding:8px 10px;border-radius:10px;overflow-wrap:anywhere}
+.item small{color:var(--muted)}
+.note{font-size:13px;color:var(--muted);margin:6px 0}
+.note.warn{color:var(--warn)}.note.err{color:var(--error)}
+details>summary{cursor:pointer;color:var(--muted);font-size:14px;padding:4px 0;list-style-position:inside}
+#toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,80px);background:var(--primary);color:#1e1e2e;padding:10px 18px;border-radius:99px;
+font-weight:600;transition:transform .35s cubic-bezier(.2,1.3,.4,1);max-width:90vw;text-align:center;z-index:5}
+#toast.show{transform:translate(-50%,0)}#toast.err{background:var(--error)}
+@media(max-width:520px){.row>label:first-child:not(.switch){flex-basis:100%}.band input{height:130px}.band{font-size:10px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="title">SkyAudio</h1>
+    <span class="pill" id="streamPill">Verbinde …</span>
+  </header>
+
+  <p class="note" id="batteryBanner" hidden style="color:var(--warn)">Akku fast leer: Die Spannung ist eingebrochen und das Gerät ist neu gestartet. Es sendet bis zum nächsten Einschalten mit weniger Leistung, damit es nicht ständig neu startet. Bitte laden.</p>
+  <p class="note" id="safeBanner" hidden style="color:var(--warn)">Abgesicherter Modus: Das Gerät ist mehrmals in Folge abgestürzt und läuft ohne Audio. Spiel unter System eine funktionierende Firmware auf, danach startet es normal.</p>
+  <section class="card">
+    <h2>Wiedergabe</h2>
+    <div class="row">
+      <label for="volume">Lautstärke</label>
+      <input type="range" id="volume" min="0" max="100" step="1">
+      <span class="value" id="volumeValue"></span>
+      <button class="icon" id="mute" aria-pressed="false">Stumm</button>
+    </div>
+    <div class="row">
+      <label for="balance">Balance</label>
+      <input type="range" id="balance" min="-100" max="100" step="5">
+      <span class="value" id="balanceValue"></span>
+    </div>
+    <div class="row">
+      <label>Pegel <small id="meterMode" class="note" style="margin:0"></small></label>
+      <div style="flex:1;min-width:120px"><div class="meter"><i id="meterL"></i></div><div class="meter"><i id="meterR"></i></div></div>
+    </div>
+    <div class="row">
+      <label class="switch"><input type="checkbox" id="mono"> Mono</label>
+      <label class="switch"><input type="checkbox" id="swap"> Kanäle tauschen</label>
+      <label class="switch"><input type="checkbox" id="limiter"> Limiter</label>
+      <button id="tone">Testton (links, dann rechts)</button>
+    </div>
+    <!-- Virtueller Raumklang: Stereo auf 7 virtuelle Lautsprecher, für Kopfhörer gedacht -->
+    <div class="row">
+      <label class="switch"><input type="checkbox" id="surround"> Raumklang 7.1 (Kopfhörer)</label>
+    </div>
+    <div class="row">
+      <label for="surroundRoom">Raum</label>
+      <input type="range" id="surroundRoom" min="0" max="100" step="5">
+      <span class="value" id="surroundRoomValue"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Equalizer</h2>
+    <div class="row">
+      <label class="switch"><input type="checkbox" id="eqOn"> Aktiv</label>
+      <select id="eqPreset" aria-label="Voreinstellung" style="flex:1;min-width:140px"></select>
+      <button id="eqSave">Speichern als …</button>
+      <button id="eqDelete" class="danger" hidden>Löschen</button>
+    </div>
+    <canvas id="eqCurve" width="720" height="220" aria-label="Frequenzgang"></canvas>
+    <div id="eqBands"></div>
+    <div class="row">
+      <label for="preamp">Vorverstärkung</label>
+      <input type="range" id="preamp" min="-24" max="12" step="0.5">
+      <span class="value" id="preampValue"></span>
+      <button class="icon" id="eqReset">Alles auf 0</button>
+    </div>
+    <p class="note" id="eqHint"></p>
+  </section>
+
+  <section class="card">
+    <h2>Stream</h2>
+    <div class="stats">
+      <div class="stat"><b id="sFormat">–</b><span>Format</span></div>
+      <div class="stat"><b id="sRate">–</b><span>Datenrate</span></div>
+      <div class="stat"><b id="sFill">–</b><span>Puffer / Ziel</span></div>
+      <div class="stat"><b id="sClock">–</b><span>Taktausgleich</span></div>
+      <div class="stat"><b id="sUnder">–</b><span>Aussetzer</span></div>
+      <div class="stat"><b id="sLoss">–</b><span>Verlust (Paketlücken)</span></div>
+      <div class="stat"><b id="sLoad">–</b><span>Audio-Last (Kern 1)</span></div>
+      <div class="stat"><b id="sLink">–</b><span>Funk / Paketgröße</span></div>
+      <div class="stat"><b id="sBattery">–</b><span>Akku</span></div>
+      <div class="stat"><b id="sPower">–</b><span>Energie</span></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <label class="switch"><input type="checkbox" id="autoLatency"> Puffer automatisch</label>
+      <label class="switch"><input type="checkbox" id="adaptivePackets"> Große Pakete bei schwachem Funk</label>
+    </div>
+    <!-- Was bei schlechtem Funk zuerst nachgibt, und die höchste Bittiefe (nur Obergrenze, es geht trotzdem tiefer) -->
+    <div class="row">
+      <label for="linkPriority">Priorität</label>
+      <select id="linkPriority">
+        <option value="0">Verbindung (früh 16 Bit, größerer Puffer)</option>
+        <option value="1">Ausgewogen</option>
+        <option value="2">Qualität (32 Bit so lange wie möglich)</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="maxBits">Höchstens</label>
+      <select id="maxBits">
+        <option value="16">16 Bit</option>
+        <option value="24">24 Bit</option>
+        <option value="32">32 Bit</option>
+      </select>
+      <span class="note">Bei schwachem Funk schaltet das Gerät selbst tiefer.</span>
+    </div>
+    <div class="row">
+      <label for="latency">Fester Puffer</label>
+      <input type="range" id="latency" min="5" max="500" step="5">
+      <span class="value" id="latencyValue"></span>
+    </div>
+    <p class="note">Automatisch startet bei 20 ms und senkt den Puffer in etwa einer Minute so weit, wie dein WLAN es zulässt. Nach einem Aussetzer geht er wieder etwas hoch. Wer den Regler bewegt, schaltet auf den festen Wert um.</p>
+  </section>
+
+  <section class="card">
+    <h2>WLAN</h2>
+    <div class="stats">
+      <div class="stat"><b id="wMode">–</b><span>Betrieb</span></div>
+      <div class="stat"><b id="wIp">–</b><span>Adresse</span></div>
+      <div class="stat"><b id="wSignal">–</b><span>Signal</span></div>
+      <div class="stat"><b id="wRadio">–</b><span>Funk (Leistung · Breite · Standard)</span></div>
+    </div>
+    <p class="note err" id="wError" hidden></p>
+    <h3>Gespeicherte Netze</h3>
+    <div class="list" id="savedNetworks"></div>
+    <h3>Netz hinzufügen</h3>
+    <div class="row">
+      <button id="scan">Netze suchen</button>
+      <span class="note" id="scanHint">Die Suche kann den Ton kurz unterbrechen. Der ESP32-S3 kann nur 2,4 GHz.</span>
+    </div>
+    <div class="list" id="scanResults"></div>
+    <form id="addNetwork" class="row">
+      <input type="text" id="newSsid" placeholder="Netzname" maxlength="32" autocomplete="off" autocapitalize="off" aria-label="Netzname" style="flex:1;min-width:140px">
+      <input type="password" id="newPass" placeholder="Passwort" maxlength="63" autocomplete="off" aria-label="Passwort" style="flex:1;min-width:140px">
+      <button class="primary" type="submit">Verbinden</button>
+    </form>
+    <h3>Hotspot (unterwegs)</h3>
+    <p class="note">Findet das Gerät kein bekanntes Netz, öffnet es diesen Hotspot. Verbinde dein Gerät damit, die App findet SkyAudio dann von selbst unter 192.168.4.1.</p>
+    <p class="note warn" id="apWarn" hidden>Der Hotspot nutzt noch das Standard-Passwort „skyaudio“. Bitte ändern.</p>
+    <div class="row"><label for="apSsid">Name</label><input type="text" id="apSsid" maxlength="32"></div>
+    <div class="row"><label for="apPass">Neues Passwort</label><input type="password" id="apPass" placeholder="unverändert" maxlength="63" autocomplete="new-password"></div>
+    <div class="row"><label for="apChannel">Kanal</label><select id="apChannel"></select></div>
+    <div class="row"><label class="switch"><input type="checkbox" id="apWithSta"> Hotspot auch im Heim-WLAN offen lassen</label></div>
+    <p class="note">Dann kann sich ein Handy jederzeit direkt verbinden, auch wenn das Gerät im Heimnetz ist. Der Hotspot läuft dabei auf dem Kanal des Routers.</p>
+    <div class="row"><label class="switch"><input type="checkbox" id="forceAp"> Immer Hotspot (bekannte Netze ignorieren)</label></div>
+    <div class="row"><label for="txPower">Sendeleistung</label><select id="txPower">
+      <option value="20">20 dBm (Maximum)</option><option value="17">17 dBm</option><option value="14">14 dBm</option><option value="11">11 dBm</option><option value="8">8 dBm (spart Strom)</option>
+    </select></div>
+    <button id="apApply">Hotspot speichern</button>
+  </section>
+
+  <section class="card">
+    <h2>Gerät</h2>
+    <div class="row"><label for="devName">Name</label><input type="text" id="devName" maxlength="40"></div>
+    <div class="row"><label for="hostname">Hostname</label><input type="text" id="hostname" maxlength="31"><span class="note">.local</span></div>
+    <div class="row"><label for="webPass">Web-Passwort</label><input type="password" id="webPass" autocomplete="new-password" placeholder="leer = unverändert"><button class="icon" id="webPassClear" hidden>Entfernen</button></div>
+    <button id="devApply">Speichern</button>
+
+    <!-- Energiesparen: Ruhemodus bleibt erreichbar, Tiefschlaf nur ganz ohne Verbindung -->
+    <h3 style="margin-top:18px">Energiesparen</h3>
+    <div class="row"><label class="switch"><input type="checkbox" id="ecoIdle"> Ruhemodus ohne Ton (Funk und Prozessor gedrosselt, bleibt erreichbar)</label></div>
+    <div class="row"><label for="ledMode">Status-LED</label><select id="ledMode">
+      <option value="1">Nur ohne Verbindung (blinkt)</option>
+      <option value="2">Immer (zeigt jeden Zustand)</option>
+      <option value="0">Aus</option>
+    </select></div>
+    <div class="row"><label for="sleepNoLinkMin">Tiefschlaf ohne Verbindung nach</label><input type="number" id="sleepNoLinkMin" min="0" max="120" style="width:5em"><span class="note">min (0 = nie). Wacht alle 2 min kurz auf, sofort mit der BOOT-Taste.</span></div>
+
+    <!-- Audio-Verschlüsselung: dasselbe Passwort muss in jedem Sender stehen -->
+    <h3 style="margin-top:18px">Ton verschlüsseln</h3>
+    <p class="note" id="audioKeyState">Aus: Jeder im WLAN könnte den Ton mitlesen oder eigenen senden.</p>
+    <div class="row"><label for="audioKey">Audio-Passwort</label><input type="password" id="audioKey" autocomplete="new-password" maxlength="63" placeholder="mind. 8 Zeichen"><button id="audioKeyApply">Setzen</button><button class="icon" id="audioKeyClear" hidden>Ausschalten</button></div>
+    <p class="note">Danach spielt das Gerät nur noch Ton von Sendern mit demselben Passwort (AES-256). Trag es in der PC- und Handy-App ein.</p>
+    <p class="note warn" id="authWarn" hidden></p>
+
+    <details style="margin-top:14px">
+      <summary>Anschlüsse (GPIO)</summary>
+      <p class="note">Nur ändern, wenn dein DAC anders verdrahtet ist. −1 heißt „nicht benutzt“. Änderungen wirken nach dem Neustart.</p>
+      <div class="row"><label for="pinBck">BCK</label><input type="number" id="pinBck" min="0" max="48"></div>
+      <div class="row"><label for="pinLrck">LRCK / WS</label><input type="number" id="pinLrck" min="0" max="48"></div>
+      <div class="row"><label for="pinDout">DIN (Daten)</label><input type="number" id="pinDout" min="0" max="48"></div>
+      <div class="row"><label for="pinMclk">MCLK / SCK</label><input type="number" id="pinMclk" min="-1" max="48"></div>
+      <div class="row"><label for="pinMute">Mute (XSMT)</label><input type="number" id="pinMute" min="-1" max="48"></div>
+      <div class="row"><label for="pinLed">RGB-LED</label><input type="number" id="pinLed" min="-1" max="48"></div>
+      <div class="row"><label for="pinBattery">Akku-Messung</label><input type="number" id="pinBattery" min="-1" max="48"></div>
+      <button id="pinsApply">Anschlüsse speichern</button>
+    </details>
+
+    <details style="margin-top:8px">
+      <summary>Firmware-Update</summary>
+      <p class="note">Datei: <code>firmware.bin</code>. Der Ton setzt während des Updates aus.</p>
+      <div class="row"><input type="file" id="fwFile" accept=".bin" aria-label="Firmware-Datei"><button id="fwUpload">Hochladen</button></div>
+      <div class="meter" id="fwBar" hidden><i id="fwProgress"></i></div>
+    </details>
+
+    <details style="margin-top:8px">
+      <summary>Sicherung und Zurücksetzen</summary>
+      <div class="row">
+        <button id="cfgExport">Einstellungen exportieren</button>
+        <label class="switch"><input type="file" id="cfgImport" accept=".json" hidden><span class="pill" style="cursor:pointer">Importieren</span></label>
+      </div>
+      <p class="note">Der Export enthält keine Passwörter.</p>
+      <div class="row"><button id="restart">Neustart</button><button id="factory" class="danger">Auf Werkszustand zurücksetzen</button></div>
+    </details>
+    <p class="note" id="sysInfo"></p>
+  </section>
+</main>
+<div id="toast" role="status"></div>
+
+<script>
+"use strict";
+// Keine Bibliotheken und keine externen Dateien: Die Seite muss im Hotspot ohne Internet funktionieren.
+const $ = id => document.getElementById(id);
+const FREQS = [31.25, 62.5, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const FREQ_LABELS = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
+const EQ_Q = 1.41;
+const BUILTIN_PRESETS = {
+  "Neutral": [0,0,0,0,0,0,0,0,0,0],
+  "Bass": [6,5,4,1,0,0,0,0,0,0],
+  "Höhen": [0,0,0,0,0,0,1,3,4,5],
+  "Loudness": [5,4,2,0,-1,-1,0,1,3,4],
+  "Sprache": [-4,-3,-1,1,3,4,4,2,0,-1],
+  "Rock": [4,3,1,-1,-2,0,2,3,3,2],
+  "Klassik": [2,2,1,0,0,0,0,1,2,2],
+  "Kopfhörer": [3,2,0,-1,0,0,1,2,1,0],
+};
+
+let config = null;
+let eqGains = new Array(10).fill(0);
+let lastBytes = null, lastBytesAt = 0;
+let lastPackets = 0;
+
+// --- Serverzugriff ---
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-SkyAudio": "1"},
+    body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+
+function toast(text, isError) {
+  const element = $("toast");
+  element.textContent = text;
+  element.classList.toggle("err", !!isError);
+  element.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => element.classList.remove("show"), isError ? 5000 : 2200);
+}
+
+async function saveConfig(changes, message) {
+  try {
+    const result = await api("/api/config", changes);
+    if (result.restartNeeded) {
+      if (confirm("Die Änderung wirkt erst nach einem Neustart. Jetzt neu starten?")) await restart();
+    } else if (message) {
+      toast(message);
+    }
+    return true;
+  } catch (error) {
+    toast(error.message, true);
+    return false;
+  }
+}
+
+// Regler schicken beim Ziehen gedrosselt; der letzte Wert kommt immer an.
+function throttled(send, delayMs = 150) {
+  let timer = null, pending = false;
+  return () => {
+    if (timer) { pending = true; return; }
+    send();
+    timer = setTimeout(function again() {
+      timer = null;
+      if (pending) { pending = false; send(); timer = setTimeout(again, delayMs); }
+    }, delayMs);
+  };
+}
+
+// --- Schieberegler-Füllung ---
+// Die Rinne ist zwischen --a und --b gefüllt: bei Reglern mit negativem Bereich (Balance, EQ, Vorverstärkung)
+// vom Nullpunkt bis zum Wert, sonst vom Minimum bis zum Wert. CSS kann den Wert eines Reglers nicht selbst lesen.
+function paintSlider(slider) {
+  const min = Number(slider.min), max = Number(slider.max);
+  const span = max - min || 1;
+  const zero = min < 0 && max > 0 ? -min / span : 0;
+  const pos = Math.max(0, Math.min(1, (Number(slider.value) - min) / span));
+  const a = Math.min(zero, pos), b = Math.max(zero, pos);
+  slider.style.setProperty("--a", a);
+  slider.style.setProperty("--b", b);
+  slider.style.setProperty("--ao", a <= 0 ? 0 : 1);  // ab Minimum: Füllung ab dem linken (unteren) Rand
+  slider.style.setProperty("--bo", b >= 1 ? 0 : 1);  // bis Maximum: Füllung bis zum rechten (oberen) Rand
+}
+
+function paintSliders() {
+  document.querySelectorAll("input[type=range]").forEach(paintSlider);
+}
+
+// Jede Bewegung färbt sofort nach; programmatisch gesetzte Werte holt paintSliders() nach.
+document.addEventListener("input", event => {
+  if (event.target.matches?.("input[type=range]")) paintSlider(event.target);
+});
+
+// --- Equalizer ---
+function buildEqSliders() {
+  const container = $("eqBands");
+  FREQ_LABELS.forEach((label, index) => {
+    const band = document.createElement("div");
+    band.className = "band";
+    band.innerHTML = `<output id="eqv${index}">0</output><input type="range" id="eq${index}" min="-12" max="12" step="0.5" aria-label="${label} Hz"><span>${label}</span>`;
+    container.appendChild(band);
+    const slider = band.querySelector("input");
+    slider.addEventListener("input", () => {
+      eqGains[index] = Number(slider.value);
+      afterEqChange();
+    });
+    // Doppelklick stellt ein Band zurück.
+    slider.addEventListener("dblclick", () => {
+      eqGains[index] = 0;
+      afterEqChange();
+    });
+  });
+}
+
+const sendEq = throttled(() => saveConfig({eq: {on: $("eqOn").checked, preamp: Number($("preamp").value), bands: eqGains}}));
+
+function afterEqChange() {
+  syncEqControls();
+  $("eqPreset").value = matchingPreset();
+  $("eqDelete").hidden = !isCustomPreset($("eqPreset").value);
+  sendEq();
+}
+
+function syncEqControls() {
+  eqGains.forEach((gain, index) => {
+    $("eq" + index).value = gain;
+    $("eqv" + index).textContent = gain > 0 ? "+" + gain : gain;
+  });
+  const preamp = Number($("preamp").value);
+  $("preampValue").textContent = (preamp > 0 ? "+" : "") + preamp + " dB";
+  paintSliders(); // Voreinstellungen und "Alles auf 0" setzen die Werte ohne input-Ereignis
+  drawEqCurve();
+  const headroom = Math.max(...curvePoints().map(point => point.db));
+  const hint = $("eqHint");
+  hint.classList.toggle("warn", headroom > 0.5);
+  hint.textContent = headroom > 0.5
+    ? `Die Kurve hebt bis zu ${headroom.toFixed(1)} dB an. Senke die Vorverstärkung um diesen Wert, sonst begrenzt der Limiter laute Stellen.`
+    : "Doppelklick auf einen Regler setzt das Band auf 0.";
+}
+
+// Betrag eines Peaking-Biquads, dieselben Formeln wie in der Firmware (RBJ-Kochbuch).
+function peakingDb(frequency, center, gainDb, rate = 48000) {
+  if (Math.abs(gainDb) < 0.05) return 0;
+  const a = Math.pow(10, gainDb / 40);
+  const w0 = 2 * Math.PI * center / rate;
+  const alpha = Math.sin(w0) / (2 * EQ_Q);
+  const a0 = 1 + alpha / a;
+  const b0 = (1 + alpha * a) / a0, b1 = -2 * Math.cos(w0) / a0, b2 = (1 - alpha * a) / a0;
+  const a1 = b1, a2 = (1 - alpha / a) / a0;
+  const w = 2 * Math.PI * frequency / rate;
+  const cos1 = Math.cos(w), cos2 = Math.cos(2 * w);
+  const sin1 = Math.sin(w), sin2 = Math.sin(2 * w);
+  const numerator = (b0 + b1 * cos1 + b2 * cos2) ** 2 + (b1 * sin1 + b2 * sin2) ** 2;
+  const denominator = (1 + a1 * cos1 + a2 * cos2) ** 2 + (a1 * sin1 + a2 * sin2) ** 2;
+  return 10 * Math.log10(numerator / denominator);
+}
+
+function curvePoints() {
+  const preamp = Number($("preamp").value) || 0;
+  const on = $("eqOn").checked;
+  const points = [];
+  for (let i = 0; i <= 200; i++) {
+    const frequency = 20 * Math.pow(1000, i / 200);
+    let db = preamp;
+    if (on) FREQS.forEach((center, band) => { db += peakingDb(frequency, center, eqGains[band]); });
+    points.push({frequency, db});
+  }
+  return points;
+}
+
+function drawEqCurve() {
+  const canvas = $("eqCurve");
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  const {width, height} = canvas;
+  const range = 18;
+  const yOf = db => height / 2 - db / range * (height / 2 - 8);
+  const xOf = frequency => Math.log(frequency / 20) / Math.log(1000) * width;
+  context.clearRect(0, 0, width, height);
+
+  context.strokeStyle = "rgba(166,173,200,.16)";
+  context.lineWidth = 1;
+  for (const db of [-12, 0, 12]) {
+    context.beginPath();
+    context.moveTo(0, yOf(db));
+    context.lineTo(width, yOf(db));
+    context.stroke();
+  }
+  for (const frequency of [100, 1000, 10000]) {
+    context.beginPath();
+    context.moveTo(xOf(frequency), 0);
+    context.lineTo(xOf(frequency), height);
+    context.stroke();
+  }
+
+  const points = curvePoints();
+  context.beginPath();
+  points.forEach((point, index) => {
+    const y = yOf(Math.max(-range, Math.min(range, point.db)));
+    if (index === 0) context.moveTo(xOf(point.frequency), y);
+    else context.lineTo(xOf(point.frequency), y);
+  });
+  context.strokeStyle = "#74c7ec";
+  context.lineWidth = 3;
+  context.stroke();
+  context.lineTo(width, yOf(0));
+  context.lineTo(0, yOf(0));
+  context.closePath();
+  context.fillStyle = "rgba(116,199,236,.13)";
+  context.fill();
+}
+
+function customPresets() { return (config && config.eqPresets) || []; }
+function isCustomPreset(name) { return customPresets().some(preset => preset.name === name); }
+
+function fillPresetList() {
+  const select = $("eqPreset");
+  select.innerHTML = "";
+  const names = [...Object.keys(BUILTIN_PRESETS), ...customPresets().map(preset => preset.name)];
+  for (const name of names) select.add(new Option(name, name));
+  select.add(new Option("Eigene Einstellung", ""));
+  select.value = matchingPreset();
+  $("eqDelete").hidden = !isCustomPreset(select.value);
+}
+
+function presetGains(name) {
+  if (BUILTIN_PRESETS[name]) return BUILTIN_PRESETS[name];
+  const custom = customPresets().find(preset => preset.name === name);
+  return custom ? custom.bands : null;
+}
+
+function matchingPreset() {
+  const same = gains => gains.every((gain, index) => Math.abs(gain - eqGains[index]) < 0.01);
+  for (const [name, gains] of Object.entries(BUILTIN_PRESETS)) if (same(gains)) return name;
+  for (const preset of customPresets()) if (same(preset.bands)) return preset.name;
+  return "";
+}
+
+// --- Anzeige aus dem Gerätezustand ---
+function applyConfig() {
+  $("volume").value = Math.round(config.volume * 100);
+  $("volumeValue").textContent = $("volume").value + " %";
+  setMuteButton(config.muted);
+  $("balance").value = Math.round(config.balance * 100);
+  updateBalanceLabel();
+  $("mono").checked = config.mono;
+  $("swap").checked = config.swap;
+  $("limiter").checked = config.limiter;
+  $("surround").checked = config.surround;
+  $("surroundRoom").value = Math.round(config.surroundRoom * 100);
+  $("surroundRoomValue").textContent = $("surroundRoom").value + " %";
+  $("eqOn").checked = config.eq.on;
+  $("preamp").value = config.eq.preamp;
+  eqGains = config.eq.bands.slice();
+  fillPresetList();
+  syncEqControls();
+  $("autoLatency").checked = config.autoLatency;
+  $("adaptivePackets").checked = config.adaptivePackets !== false;
+  $("linkPriority").value = String(config.linkPriority ?? 1);
+  $("maxBits").value = String(config.maxBits ?? 32);
+  $("latency").value = config.latencyMs;
+  $("latencyValue").textContent = config.latencyMs + " ms";
+
+  $("apSsid").value = config.wifi.apSsid;
+  $("apChannel").value = config.wifi.apChannel;
+  $("forceAp").checked = config.wifi.forceAp;
+  $("apWithSta").checked = config.wifi.apWithSta !== false;
+  $("txPower").value = config.wifi.txPower;
+  $("apWarn").hidden = !config.wifi.apDefaultPassword;
+  renderSavedNetworks();
+
+  $("devName").value = config.name;
+  $("hostname").value = config.hostname;
+  $("webPassClear").hidden = !config.webPasswordSet;
+  $("audioKeyClear").hidden = !config.audioKeySet;
+  $("ecoIdle").checked = config.ecoIdle !== false;
+  $("ledMode").value = String(config.ledMode ?? 1);
+  $("sleepNoLinkMin").value = config.sleepNoLinkMin ?? 5;
+  $("audioKeyState").textContent = config.audioKeySet
+    ? "An: Der Ton wird verschlüsselt übertragen, offene Sender werden abgewiesen."
+    : "Aus: Jeder im WLAN könnte den Ton mitlesen oder eigenen senden.";
+  $("pinBck").value = config.pins.bck;
+  $("pinLrck").value = config.pins.lrck;
+  $("pinDout").value = config.pins.dout;
+  $("pinMclk").value = config.pins.mclk;
+  $("pinMute").value = config.pins.mute;
+  $("pinLed").value = config.pins.led;
+  $("pinBattery").value = config.pins.battery ?? -1;
+  paintSliders();
+}
+
+function setMuteButton(muted) {
+  const button = $("mute");
+  button.setAttribute("aria-pressed", muted);
+  button.textContent = muted ? "Stumm aus" : "Stumm";
+  button.classList.toggle("primary", muted);
+}
+
+function updateBalanceLabel() {
+  const value = Number($("balance").value);
+  $("balanceValue").textContent = value === 0 ? "Mitte" : (value < 0 ? "L " + -value : "R " + value);
+}
+
+function renderSavedNetworks() {
+  const list = $("savedNetworks");
+  list.innerHTML = "";
+  if (!config.wifi.networks.length) {
+    list.innerHTML = '<div class="note">Noch kein Netz gespeichert.</div>';
+    return;
+  }
+  for (const ssid of config.wifi.networks) {
+    const item = document.createElement("div");
+    item.className = "item";
+    const name = document.createElement("span");
+    name.textContent = ssid;
+    const actions = document.createElement("span");
+    actions.className = "row";
+    actions.style.margin = "0";
+    const connect = document.createElement("button");
+    connect.className = "icon";
+    connect.textContent = "Verbinden";
+    connect.onclick = async () => {
+      await api("/api/wifi/connect", {ssid}).catch(error => toast(error.message, true));
+      toast("Verbinde mit " + ssid + " …");
+    };
+    const remove = document.createElement("button");
+    remove.className = "icon danger";
+    remove.textContent = "Entfernen";
+    remove.onclick = async () => {
+      if (!confirm(`„${ssid}“ wirklich entfernen?`)) return;
+      await api("/api/wifi/remove", {ssid}).catch(error => toast(error.message, true));
+      await reloadConfig();
+    };
+    actions.append(connect, remove);
+    item.append(name, actions);
+    list.appendChild(item);
+  }
+}
+
+function signalText(rssi) {
+  const quality = rssi >= -55 ? "sehr gut" : rssi >= -67 ? "gut" : rssi >= -75 ? "mäßig" : "schwach";
+  return `${rssi} dBm · ${quality}`;
+}
+
+function formatRate(bytesPerSecond) {
+  return (bytesPerSecond * 8 / 1e6).toFixed(2) + " Mbit/s";
+}
+
+let lastAuthFailed = null;  // für die Warnung „falsches Audio-Passwort“
+function updateStatus(status) {
+  $("title").textContent = status.name;
+  document.title = status.name;
+  const stream = status.stream;
+
+  const pill = $("streamPill");
+  pill.className = "pill " + ({playing: "play", buffering: "warn", idle: "ok"}[stream.state] || "");
+  pill.textContent = {playing: "Spielt", buffering: "Puffert …", idle: "Bereit"}[stream.state] || stream.state;
+
+  const active = stream.state !== "idle";
+  // Aktuelle Bittiefe; dahinter, worum das Gerät die Sender gerade höchstens bittet (sinkt bei schwachem Funk).
+  $("sFormat").textContent = active ? `${stream.rate / 1000} kHz · ${stream.bits} Bit${stream.maxBits && stream.maxBits !== stream.bits ? " (max " + stream.maxBits + ")" : ""}` : "–";
+  const now = performance.now();
+  if (lastBytes !== null && now > lastBytesAt && stream.bytes >= lastBytes) {
+    const rate = (stream.bytes - lastBytes) / ((now - lastBytesAt) / 1000);
+    $("sRate").textContent = active ? formatRate(rate) : "–";
+  }
+  lastBytes = stream.bytes;
+  lastBytesAt = now;
+  lastPackets = stream.packets;
+
+  $("sFill").textContent = active ? `${stream.fillMs.toFixed(0)} / ${stream.targetMs.toFixed(0)} ms` : "–";
+  $("sClock").textContent = active ? `${stream.clockPpm >= 0 ? "+" : ""}${stream.clockPpm.toFixed(0)} ppm` : "–";
+  $("sUnder").textContent = stream.underruns;
+  // Steigt der Zähler, sendet jemand mit falschem oder ohne Passwort.
+  if (typeof stream.authFailed === "number") {
+    const rising = lastAuthFailed !== null && stream.authFailed > lastAuthFailed;
+    $("authWarn").hidden = !rising;
+    if (rising) $("authWarn").textContent = "Ein Sender schickt Ton mit falschem oder ohne Audio-Passwort. Er wird abgewiesen.";
+    lastAuthFailed = stream.authFailed;
+  }
+  if (status.power) $("sPower").textContent = `${status.power.eco ? "Ruhemodus" : "aktiv"} · ${status.power.cpuMhz} MHz`;
+  // Akku: nur mit Spannungsteiler an BAT+ messbar, sonst Hinweis.
+  if (status.battery) {
+    const b = status.battery;
+    $("sBattery").textContent = b.present
+      ? `${b.percent} % · ${b.volts.toFixed(2).replace(".", ",")} V${b.fullOrCharging ? " (voll/lädt)" : ""}`
+      : "kein Messteiler";
+  }
+  // Funkstufe: Danach richten sich Puffer und Paketgröße. Nah am Router "gut" = kleinste Latenz.
+  if (typeof stream.linkLevel === "number") {
+    const level = ["gut", "mittel", "schwach"][stream.linkLevel] || "–";
+    $("sLink").textContent = active ? `${level} · ${stream.packMultiplier > 1 ? "groß" : "klein"}` : level;
+  }
+  // Anteil der Rechenzeit, den die Audioverarbeitung vom Takt braucht. Ab ~80 % wird es eng.
+  if (typeof status.dspLoad === "number") $("sLoad").textContent = `${status.dspLoad.toFixed(0)} % (max ${status.dspLoadPeak.toFixed(0)} %)`;
+  const lostMs = stream.concealedFrames * 1000 / stream.rate;
+  $("sLoss").textContent = lostMs >= 1000 ? (lostMs / 1000).toFixed(1) + " s" : lostMs.toFixed(0) + " ms";
+
+  // Nur ohne Pegel-WebSocket (ältere Firmware, Verbindung gerade weg): dann eben einmal pro Sekunde.
+  if (!levels.live) levels.target = [Math.sqrt(stream.peakL || 0), Math.sqrt(stream.peakR || 0)];
+
+  const wifi = status.wifi;
+  $("wMode").textContent = {sta: "Im WLAN", ap: "Hotspot", connecting: "Verbindet …"}[wifi.mode] || wifi.mode;
+  $("wIp").textContent = wifi.ip;
+  if (wifi.mode === "sta") {
+    $("wSignal").textContent = signalText(wifi.rssi);
+    // Zur Kontrolle der Reichweiten-Einstellungen; ältere Firmware liefert die Felder nicht.
+    if (wifi.txPowerDbm !== undefined) {
+      $("wRadio").textContent = `${wifi.txPowerDbm} dBm · ${wifi.bandwidthMHz} MHz · 802.11${wifi.phy || "?"}`;
+    }
+    $("wMode").textContent = wifi.ssid;
+  } else if (wifi.mode === "ap") {
+    $("wSignal").textContent = `${wifi.apClients} Gerät(e) verbunden`;
+    $("wMode").textContent = "Hotspot " + wifi.apSsid;
+  } else {
+    $("wSignal").textContent = "–";
+  }
+  const errorElement = $("wError");
+  errorElement.hidden = !wifi.error;
+  errorElement.textContent = wifi.error || "";
+
+  $("safeBanner").hidden = !status.safeMode;
+  $("batteryBanner").hidden = status.lowBattery !== true;
+  $("latency").max = Math.min(500, status.maxLatencyMs);
+  const uptime = status.uptimeS;
+  const hours = Math.floor(uptime / 3600);
+  $("sysInfo").textContent =
+    `Firmware ${status.firmware} · läuft seit ${hours} h ${Math.floor(uptime % 3600 / 60)} min · ` +
+    `freier Speicher ${(status.heapFree / 1024).toFixed(0)} KB · PSRAM ${status.psram ? "ja" : "nein"}`;
+}
+
+// --- Pegelanzeige, ~30 Bilder pro Sekunde ---
+// Das Gerät schickt über den WebSocket /api/levels zwei Bytes je Bild (links, rechts; 0..255, schon wurzelskaliert).
+// Gezeichnet wird mit der Bildrate des Bildschirms: schnell hoch, sanft runter, damit es nicht flackert.
+const levels = {target: [0, 0], shown: [0, 0], live: false, socket: null, retry: null, count: 0};
+
+// Zeigt neben "Pegel", wie viele Bilder pro Sekunde wirklich ankommen ("live 30/s"; "1/s" = nur über den Status).
+setInterval(() => {
+  if (levels.live) $("meterMode").textContent = `· live ${levels.count}/s`;
+  levels.count = 0;
+}, 1000);
+const nextFrame = window.requestAnimationFrame ? cb => window.requestAnimationFrame(cb) : cb => setTimeout(cb, 33);
+
+function connectLevels() {
+  clearTimeout(levels.retry);
+  if (levels.socket || document.hidden || !window.WebSocket) return;
+  let socket;
+  try {
+    socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/levels`);
+  } catch {
+    return;
+  }
+  socket.binaryType = "arraybuffer";
+  socket.onmessage = event => {
+    if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < 2) return;
+    const bytes = new Uint8Array(event.data);
+    levels.target = [bytes[0] / 255, bytes[1] / 255];
+    levels.live = true;
+    levels.count++;
+  };
+  socket.onclose = () => {
+    levels.socket = null;
+    levels.live = false;
+    $("meterMode").textContent = "· 1/s";
+    // Neu verbinden, solange die Seite sichtbar ist (Gerät neu gestartet, WLAN kurz weg).
+    if (!document.hidden) levels.retry = setTimeout(connectLevels, 2000);
+  };
+  levels.socket = socket;
+}
+
+// Unsichtbarer Tab: Socket zu, damit das Gerät keine Funkzeit für niemanden verbraucht.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) levels.socket?.close();
+  else connectLevels();
+});
+
+function animateMeters() {
+  for (let channel = 0; channel < 2; channel++) {
+    const target = levels.target[channel];
+    const shown = levels.shown[channel];
+    levels.shown[channel] = target >= shown ? target : shown + (target - shown) * 0.2;
+  }
+  $("meterL").style.width = Math.min(100, levels.shown[0] * 100) + "%";
+  $("meterR").style.width = Math.min(100, levels.shown[1] * 100) + "%";
+  nextFrame(animateMeters);
+}
+
+async function pollStatus() {
+  try {
+    updateStatus(await api("/api/status"));
+  } catch {
+    const pill = $("streamPill");
+    pill.className = "pill err";
+    pill.textContent = "Keine Verbindung";
+  }
+  setTimeout(pollStatus, 1000);
+}
+
+async function reloadConfig() {
+  config = await api("/api/config");
+  applyConfig();
+}
+
+async function restart() {
+  await api("/api/restart", {}).catch(() => {});
+  toast("Gerät startet neu …");
+  setTimeout(() => location.reload(), 6000);
+}
+
+// --- WLAN-Suche ---
+async function runScan() {
+  const button = $("scan");
+  button.disabled = true;
+  button.textContent = "Suche läuft …";
+  try {
+    await api("/api/wifi/scan", {});
+    let result;
+    // Ein Suchlauf dauert einige Sekunden; im Hotspot kann die Verbindung dabei kurz haken.
+    for (let attempt = 0; attempt < 15; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      result = await api("/api/wifi/scan").catch(() => null);
+      if (result && !result.running && attempt > 0) break;
+    }
+    renderScanResults(result ? result.networks : []);
+  } catch (error) {
+    toast(error.message, true);
+  }
+  button.disabled = false;
+  button.textContent = "Netze suchen";
+}
+
+function renderScanResults(networks) {
+  const list = $("scanResults");
+  list.innerHTML = "";
+  if (!networks.length) list.innerHTML = '<div class="note">Keine Netze gefunden.</div>';
+  for (const network of networks) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "item";
+    item.style.textAlign = "left";
+    const name = document.createElement("span");
+    name.textContent = network.ssid + (network.known ? " ✓" : "");
+    const info = document.createElement("small");
+    info.textContent = `${network.rssi} dBm · Kanal ${network.channel}${network.secure ? "" : " · offen"}`;
+    item.append(name, info);
+    item.onclick = () => {
+      $("newSsid").value = network.ssid;
+      $("newPass").value = "";
+      $("newPass").focus();
+    };
+    list.appendChild(item);
+  }
+}
+
+// --- Bedienelemente verdrahten ---
+function wire() {
+  const sendVolume = throttled(() => api("/api/volume", {volume: $("volume").value / 100}).catch(() => {}));
+  $("volume").addEventListener("input", () => {
+    $("volumeValue").textContent = $("volume").value + " %";
+    sendVolume();
+  });
+  $("mute").addEventListener("click", async () => {
+    const muted = $("mute").getAttribute("aria-pressed") !== "true";
+    setMuteButton(muted);
+    await api("/api/volume", {muted}).catch(error => toast(error.message, true));
+  });
+  const sendBalance = throttled(() => saveConfig({balance: $("balance").value / 100}));
+  $("balance").addEventListener("input", () => { updateBalanceLabel(); sendBalance(); });
+  $("balance").addEventListener("dblclick", () => { $("balance").value = 0; paintSlider($("balance")); updateBalanceLabel(); sendBalance(); });
+  const sendRoom = throttled(() => saveConfig({surroundRoom: $("surroundRoom").value / 100}));
+  $("surroundRoom").addEventListener("input", () => {
+    $("surroundRoomValue").textContent = $("surroundRoom").value + " %";
+    sendRoom();
+  });
+  for (const key of ["mono", "swap", "limiter", "surround"]) {
+    $(key).addEventListener("change", () => saveConfig({[key]: $(key).checked}));
+  }
+  $("tone").addEventListener("click", () => api("/api/test-tone", {}).catch(error => toast(error.message, true)));
+
+  $("eqOn").addEventListener("change", () => { syncEqControls(); sendEq(); });
+  $("preamp").addEventListener("input", () => { syncEqControls(); sendEq(); });
+  $("eqReset").addEventListener("click", () => {
+    eqGains.fill(0);
+    $("preamp").value = 0;
+    afterEqChange();
+  });
+  $("eqPreset").addEventListener("change", () => {
+    const gains = presetGains($("eqPreset").value);
+    if (!gains) return;
+    eqGains = gains.slice();
+    afterEqChange();
+  });
+  $("eqSave").addEventListener("click", async () => {
+    const name = (prompt("Name der Voreinstellung:") || "").trim();
+    if (!name) return;
+    if (BUILTIN_PRESETS[name]) { toast("Dieser Name ist fest vergeben", true); return; }
+    const others = customPresets().filter(preset => preset.name !== name);
+    if (others.length >= 8) { toast("Maximal 8 eigene Voreinstellungen", true); return; }
+    const presets = [...others, {name, bands: eqGains.slice()}];
+    if (await saveConfig({eqPresets: presets}, "Gespeichert")) {
+      config.eqPresets = presets;
+      fillPresetList();
+    }
+  });
+  $("eqDelete").addEventListener("click", async () => {
+    const name = $("eqPreset").value;
+    const presets = customPresets().filter(preset => preset.name !== name);
+    if (await saveConfig({eqPresets: presets}, "Gelöscht")) {
+      config.eqPresets = presets;
+      fillPresetList();
+    }
+  });
+
+  // Den Regler zu bewegen heißt: Ich will genau diesen Wert. Deshalb schaltet das die Automatik ab.
+  const sendLatency = throttled(() => saveConfig({autoLatency: false, latencyMs: Number($("latency").value)}), 400);
+  $("latency").addEventListener("input", () => {
+    $("latencyValue").textContent = $("latency").value + " ms";
+    $("autoLatency").checked = false;
+    sendLatency();
+  });
+  $("autoLatency").addEventListener("change", () => saveConfig({autoLatency: $("autoLatency").checked}));
+  $("adaptivePackets").addEventListener("change", () => saveConfig({adaptivePackets: $("adaptivePackets").checked}));
+  $("linkPriority").addEventListener("change", () => saveConfig({linkPriority: Number($("linkPriority").value)}));
+  $("maxBits").addEventListener("change", () => saveConfig({maxBits: Number($("maxBits").value)}));
+
+  $("scan").addEventListener("click", runScan);
+  $("addNetwork").addEventListener("submit", async event => {
+    event.preventDefault();
+    const ssid = $("newSsid").value.trim();
+    if (!ssid) return;
+    try {
+      await api("/api/wifi/add", {ssid, password: $("newPass").value});
+      $("newPass").value = "";
+      toast("Verbinde mit " + ssid + " …");
+      await reloadConfig();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+
+  for (let channel = 1; channel <= 13; channel++) $("apChannel").add(new Option(channel, channel));
+  $("apApply").addEventListener("click", async () => {
+    const wifi = {
+      apSsid: $("apSsid").value.trim(),
+      apChannel: Number($("apChannel").value),
+      forceAp: $("forceAp").checked,
+      apWithSta: $("apWithSta").checked,
+      txPower: Number($("txPower").value),
+    };
+    const password = $("apPass").value;
+    if (password) {
+      if (password.length < 8) { toast("Das Passwort braucht mindestens 8 Zeichen", true); return; }
+      wifi.apPassword = password;
+    }
+    if (await saveConfig({wifi}, "Gespeichert")) {
+      $("apPass").value = "";
+      await reloadConfig();
+    }
+  });
+
+  $("devApply").addEventListener("click", async () => {
+    const changes = {name: $("devName").value, hostname: $("hostname").value};
+    if ($("webPass").value) changes.webPassword = $("webPass").value;
+    if (await saveConfig(changes, "Gespeichert")) {
+      $("webPass").value = "";
+      await reloadConfig();
+    }
+  });
+  $("ecoIdle").addEventListener("change", () => saveConfig({ecoIdle: $("ecoIdle").checked}));
+  $("ledMode").addEventListener("change", () => saveConfig({ledMode: Number($("ledMode").value)}));
+  $("sleepNoLinkMin").addEventListener("change", () => saveConfig({sleepNoLinkMin: Number($("sleepNoLinkMin").value)}));
+  $("audioKeyApply").addEventListener("click", async () => {
+    const key = $("audioKey").value;
+    if (key.length < 8) { toast("Das Audio-Passwort braucht mindestens 8 Zeichen", true); return; }
+    if (await saveConfig({audioKey: key}, "Verschlüsselung an")) {
+      $("audioKey").value = "";
+      await reloadConfig();
+    }
+  });
+  $("audioKeyClear").addEventListener("click", async () => {
+    if (!confirm("Verschlüsselung ausschalten? Danach ist der Ton im WLAN wieder offen.")) return;
+    if (await saveConfig({audioKey: ""}, "Verschlüsselung aus")) await reloadConfig();
+  });
+  $("webPassClear").addEventListener("click", async () => {
+    if (await saveConfig({webPassword: ""}, "Passwort entfernt")) await reloadConfig();
+  });
+  $("pinsApply").addEventListener("click", async () => {
+    const pins = {};
+    for (const [key, id] of [["bck", "pinBck"], ["lrck", "pinLrck"], ["dout", "pinDout"], ["mclk", "pinMclk"], ["mute", "pinMute"], ["led", "pinLed"], ["battery", "pinBattery"]]) {
+      pins[key] = Number($(id).value);
+    }
+    await saveConfig({pins}, "Gespeichert");
+  });
+
+  $("fwUpload").addEventListener("click", uploadFirmware);
+  $("cfgExport").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(config, null, 2)], {type: "application/json"});
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "skyaudio-einstellungen.json";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  });
+  $("cfgImport").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try {
+      const imported = JSON.parse(await file.text());
+      if (await saveConfig(imported, "Importiert")) await reloadConfig();
+    } catch {
+      toast("Datei konnte nicht gelesen werden", true);
+    }
+    event.target.value = "";
+  });
+  $("restart").addEventListener("click", () => { if (confirm("Gerät neu starten?")) restart(); });
+  $("factory").addEventListener("click", async () => {
+    if (!confirm("Wirklich alle Einstellungen und WLAN-Zugänge löschen?")) return;
+    await api("/api/factory-reset", {}).catch(() => {});
+    toast("Zurückgesetzt, Gerät startet neu …");
+  });
+}
+
+// XHR statt fetch: Nur so gibt es einen Fortschritt beim Hochladen.
+function uploadFirmware() {
+  const file = $("fwFile").files[0];
+  if (!file) { toast("Bitte erst eine Datei wählen", true); return; }
+  const request = new XMLHttpRequest();
+  request.open("POST", "/update");
+  request.setRequestHeader("X-SkyAudio", "1");
+  $("fwBar").hidden = false;
+  request.upload.onprogress = event => { $("fwProgress").style.width = (event.loaded / event.total * 100) + "%"; };
+  request.onload = () => {
+    if (request.status === 200) {
+      toast("Update erfolgreich, Gerät startet neu …");
+      setTimeout(() => location.reload(), 8000);
+    } else {
+      let message = "Update fehlgeschlagen";
+      try { message = JSON.parse(request.responseText).error || message; } catch {}
+      toast(message, true);
+    }
+  };
+  request.onerror = () => toast("Verbindung abgebrochen", true);
+  request.send(file);
+}
+
+buildEqSliders();
+wire();
+reloadConfig().catch(error => toast(error.message, true));
+pollStatus();
+connectLevels();
+animateMeters();
+</script>
+</body>
+</html>

@@ -1,0 +1,105 @@
+#include "audio_crypto.h"
+
+#include <mbedtls/md.h>
+#include <mbedtls/pkcs5.h>
+#include <mbedtls/platform_util.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace skyaudio {
+
+AudioCrypto::AudioCrypto() {
+  mutex_ = xSemaphoreCreateMutex();
+  mbedtls_gcm_init(&gcm_);
+}
+
+AudioCrypto::~AudioCrypto() { mbedtls_gcm_free(&gcm_); }
+
+void AudioCrypto::setPassphrase(const String& passphrase) {
+  uint8_t key[kKeyBytes] = {};
+  const bool wanted = !passphrase.isEmpty();
+  if (wanted) {
+    // Ableitung außerhalb der Sperre: Sie dauert, und der Netzwerk-Task soll so lange nicht warten.
+    const int result = mbedtls_pkcs5_pbkdf2_hmac_ext(
+        MBEDTLS_MD_SHA256, reinterpret_cast<const unsigned char*>(passphrase.c_str()), passphrase.length(),
+        reinterpret_cast<const unsigned char*>(kKeySalt), sizeof(kKeySalt) - 1, kKeyIterations, kKeyBytes, key);
+    if (result != 0) {
+      log_e("Schlüssel konnte nicht abgeleitet werden (%d)", result);
+      return;  // alten Zustand behalten, statt still unverschlüsselt weiterzulaufen
+    }
+  }
+
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  mbedtls_gcm_free(&gcm_);
+  mbedtls_gcm_init(&gcm_);
+  enabled_ = wanted && mbedtls_gcm_setkey(&gcm_, MBEDTLS_CIPHER_ID_AES, key, kKeyBytes * 8) == 0;
+  replayValid_ = false;
+  xSemaphoreGive(mutex_);
+  mbedtls_platform_zeroize(key, sizeof(key));  // Schlüssel nicht im Stack liegen lassen
+}
+
+bool AudioCrypto::acceptCounter(uint32_t senderId, uint64_t session, uint32_t counter) {
+  // Neuer Stream (anderer Sender oder neuer Zufallsteil der Nonce): Fenster neu beginnen.
+  // Bitfeld als Ring über die Zählerwerte (nicht "bit" nennen: das ist ein Arduino-Makro): Bit (counter mod 1024) = "dieser Zähler kam schon".
+  const auto seenWord = [this](uint32_t value) -> uint64_t& { return replaySeen_[(value % kReplayWindow) / 64]; };
+  const auto mask = [](uint32_t value) { return 1ull << (value % 64); };
+  if (!replayValid_ || senderId != replaySender_ || session != replaySession_) {
+    replaySender_ = senderId;
+    replaySession_ = session;
+    replayHighest_ = counter;
+    std::memset(replaySeen_, 0, sizeof(replaySeen_));
+    seenWord(counter) |= mask(counter);
+    replayValid_ = true;
+    return true;
+  }
+  const int32_t ahead = static_cast<int32_t>(counter - replayHighest_);
+  if (ahead > 0) {
+    // Plätze der übersprungenen Zähler freigeben (sie fallen aus dem Fenster bzw. sind noch nicht da gewesen).
+    const uint32_t clear = std::min<uint32_t>(static_cast<uint32_t>(ahead), kReplayWindow);
+    for (uint32_t i = 1; i <= clear; ++i) seenWord(replayHighest_ + i) &= ~mask(replayHighest_ + i);
+    replayHighest_ = counter;
+    seenWord(counter) |= mask(counter);
+    return true;
+  }
+  if (static_cast<uint32_t>(-ahead) >= kReplayWindow) return false;  // zu alt
+  if (seenWord(counter) & mask(counter)) return false;                    // schon gesehen
+  seenWord(counter) |= mask(counter);
+  return true;
+}
+
+AudioCrypto::Result AudioCrypto::open(const uint8_t* packet, size_t length, uint8_t* out, size_t& outLength) {
+  constexpr size_t kHeader = sizeof(PacketHeader);
+  if (length < kHeader + kCryptoOverhead) return Result::Rejected;
+  const size_t cipherLength = length - kHeader - kCryptoOverhead;
+  const uint8_t* nonce = packet + kHeader;
+  const uint8_t* cipher = nonce + kNonceBytes;
+  const uint8_t* tag = cipher + cipherLength;
+
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  const bool authentic = enabled_ &&
+            mbedtls_gcm_auth_decrypt(&gcm_, cipherLength, nonce, kNonceBytes, packet, kHeader, tag, kTagBytes, cipher,
+                                     out + kHeader) == 0;
+  bool fresh = false;
+  if (authentic) {
+    // Erst nach bestandener Prüfung: Sonst könnte ein gefälschtes Paket das Fenster verschieben.
+    PacketHeader header;
+    std::memcpy(&header, packet, kHeader);
+    uint64_t session;
+    uint32_t counter;
+    std::memcpy(&session, nonce, sizeof(session));
+    std::memcpy(&counter, nonce + sizeof(session), sizeof(counter));
+    fresh = acceptCounter(header.senderId, session, counter);
+  }
+  xSemaphoreGive(mutex_);
+  if (!authentic) return Result::Rejected;
+  if (!fresh) return Result::Duplicate;
+
+  // Header unverändert übernehmen, nur als gewöhnliches Audiopaket kennzeichnen.
+  std::memcpy(out, packet, kHeader);
+  std::memcpy(out, &kMagicAudio, sizeof(kMagicAudio));
+  outLength = kHeader + cipherLength;
+  return Result::Ok;
+}
+
+}  // namespace skyaudio

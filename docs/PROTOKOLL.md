@@ -1,0 +1,101 @@
+# Protokoll
+
+## UDP, Port 7355
+
+Alle Zahlen Little Endian. Die Quelle der Wahrheit für das Format ist `firmware/src/core/protocol.h`.
+
+### Audio (Sender → Gerät)
+
+| Byte | Feld | Inhalt |
+|---|---|---|
+| 0–3 | magic | `SKYA` |
+| 4 | version | 1 |
+| 5 | type | 0 = Audio, 1 = Stream-Ende (ohne Nutzdaten) |
+| 6 | format | 0 = 16 Bit, 1 = 24 Bit gepackt |
+| 7 | channels | 1 oder 2 |
+| 8–11 | sampleRate | 44100 oder 48000 |
+| 12–15 | senderId | zufällig je Stream, nie 0 |
+| 16–19 | frameIndex | laufende Nummer des ersten Frames, darf überlaufen |
+| 20… | PCM | verschachtelt, Länge ein Vielfaches der Framegröße |
+
+Empfohlen: 120–128 Frames je Paket (rund 2,5 ms), höchstens 1472 Byte, möglichst IP-TOS `0xC0` für die
+WLAN-Voice-Warteschlange. Der Linux-Sender nutzt 128 Frames, genau ein PipeWire-Quantum. Der `frameIndex` bestimmt den
+Platz im Puffer, darum sind vertauschte, doppelte und fehlende Pakete kein Problem.
+
+Es sendet immer nur einer. Der aktive Sender behält das Gerät, bis er ein Stream-Ende schickt oder 500 ms schweigt.
+
+### Verschlüsselt (`SKYE`)
+
+Ist am Gerät ein Audio-Passwort gesetzt, nimmt es nur noch verschlüsselte Pakete an (auch das Stream-Ende).
+Offene `SKYA`-Pakete und Pakete mit falscher Prüfsumme zählen als `stream.authFailed`.
+
+| Bytes | Inhalt |
+|---|---|
+| 0–19 | Kopf wie oben, aber `magic` = `SKYE` (`0x45594B53`). Unverschlüsselt, über GCM aber mitgeprüft (AAD) |
+| 20–27 | Nonce, Teil 1: 8 Byte Zufall, neu bei jedem Start des Senders |
+| 28–31 | Nonce, Teil 2: Paketzähler (uint32 LE), läuft je Paket hoch |
+| 32–… | PCM, verschlüsselt mit AES-256-GCM |
+| letzte 16 | GCM-Prüfsumme |
+
+Schlüssel = `PBKDF2-HMAC-SHA256(Passwort, "SkyAudio-Schluessel-v1", 10000 Runden, 32 Byte)`. Der Salt ist fest,
+damit dasselbe Passwort auf mehreren Empfängern gilt. Das Gerät verwirft Pakete, deren Zähler mehr als 64 hinter dem
+höchsten gesehenen liegt oder schon da war (Schutz gegen Wiedereinspielen).
+
+Grenzen: Die Kopfdaten (Abtastrate, Senderkennung, Position) sind lesbar, nur der Ton ist verborgen. Wer einen
+ganzen früheren Stream mitgeschnitten hat, kann ihn als Ganzes erneut abspielen lassen, solange niemand sonst sendet.
+Ändern, mitlesen oder eigenen Ton unterschieben geht ohne das Passwort nicht. Die Weboberfläche ist davon getrennt
+und hat ihr eigenes Web-Passwort (HTTP ohne TLS).
+
+### Rückmeldung (`SKYF`, Gerät → Sender)
+
+Etwa einmal je Sekunde an die Absenderadresse des aktiven Senders, sofort auch bei einer Änderung:
+`SKYF`, u8 Version, u8 Paketfaktor (1 oder 2), u8 Funkstufe (0 gut, 1 mittel, 2 schwach), u8 höchste Bittiefe
+(16, 24, 32; 0 = keine Angabe), u32 `senderId`. Sender wählen die Bittiefe je Paket (Format 0 = S16, 1 = S24,
+2 = S32 Little Endian); bis zur ersten Rückmeldung 24 Bit, das versteht auch ältere Firmware.
+Die Bittiefe hängt von Funkstufe, Priorität (Verbindung/ausgewogen/Qualität) und der Obergrenze „Höchstens“ ab.
+IP-TOS ist 0 (Best Effort): Die Voice-Klasse 0xC0 brachte am Router des Nutzers Ping-Spitzen bis 350 ms.
+Bei Faktor 2 fasst der Sender je zwei Grundpakete zu einem zusammen (höchstens 1440 Byte PCM). Das halbiert die
+Zahl der Funkübertragungen, wenn das Signal schwach ist; nah am Router bleibt es bei kleinen Paketen.
+Sender nehmen die Meldung nur von ihrem Ziel und mit ihrer eigenen Kennung an. Sie ist unverschlüsselt, denn eine
+Fälschung könnte nur die Pakete vergrößern (wenige ms Latenz).
+
+Funkstufe im Gerät: Signalstärke (Router bzw. im Hotspot das schwächste verbundene Gerät, geglättet, 3 dB
+Hysterese) gut ab −60 dBm, schwach unter −70 dBm; Aussetzer der letzten 20 s heben die Stufe zusätzlich an.
+Je Stufe gilt ein Mindestpuffer von 6 / 15 / 40 ms. Nach einem Aussetzer wächst der Puffer um die Dauer des
+Hängers (bis 300 ms). Bei gutem Signal sinkt er in 15-s-Schritten wieder, große Schritte per kurzem Sprung.
+
+### Suche
+
+Sender schickt `SKYQ` (4 Byte) an jede Adresse im eigenen /24. Das Gerät antwortet an den Absender mit `SKYR`, gefolgt von JSON:
+
+```json
+{"name":"Küche","hostname":"skyaudio","id":"A1B2","ip":"192.168.2.77","http":80,"audio":7355,"protocol":1,"firmware":"1.0.0","encrypted":false}
+```
+
+Einzeln statt per Broadcast, weil Firewalls wie ufw nur so die Antwort als Rückweg erkennen. Es muss also nirgends
+ein Port geöffnet werden. Zusätzlich meldet sich das Gerät per mDNS als `_skyaudio._udp` und `<hostname>.local`.
+
+## HTTP, Port 80
+
+Jeder POST braucht den Header `X-SkyAudio: 1`. Ein eigener Header zwingt Browser zu einer Vorabfrage, die das Gerät
+nicht beantwortet; so können fremde Webseiten es nicht über den Browser des Nutzers steuern (CSRF).
+
+Mit gesetztem Web-Passwort gilt HTTP Basic (Benutzername egal), außer bei den mit ○ markierten Routen. Die bleiben
+frei, damit Sender auch ohne Passwort Zustand und Lautstärke sehen und ändern können.
+
+| Route | Zweck |
+|---|---|
+| ○ `GET /api/status` | Zustand von Stream, WLAN und System |
+| ○ `POST /api/volume` | `{"volume":0..1}` und/oder `{"muted":bool}` |
+| `GET /api/config` | Einstellungen, ohne Passwörter |
+| `POST /api/config` | ändert nur die enthaltenen Felder; `restartNeeded` in der Antwort, falls nötig |
+| `POST /api/wifi/scan`, `GET /api/wifi/scan` | Suche starten, Ergebnis abholen |
+| `POST /api/wifi/add` | `{"ssid","password"}` speichern und verbinden |
+| `POST /api/wifi/remove`, `/api/wifi/connect` | `{"ssid"}` |
+| `POST /api/test-tone` | 1 s links, 1 s rechts, 1 kHz |
+| `POST /api/restart`, `/api/factory-reset` | |
+| `POST /update` | rohe `firmware.bin` im Körper |
+
+Ohne Audio-Passwort ist der Ton **nicht verschlüsselt**: Wer im selben Netz ist, kann mithören oder selbst senden,
+sobald gerade niemand sendet. Mit Audio-Passwort ist der Ton geschützt (siehe „Verschlüsselt“ oben). HTTP bleibt
+unverschlüsselt; in fremden WLANs deshalb ein Web-Passwort setzen und keine Einstellungen über fremde Netze ändern.
