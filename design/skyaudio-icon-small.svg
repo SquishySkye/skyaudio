@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <!-- SkyAudio-Symbol, kleine Detailstufe (bis 32 px): zwei kräftige Wellen.
+       Erzeugt von design/make_icons.py – dort ändern, nicht hier. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#89B4FA"/>
+      <stop offset="1" stop-color="#74C7EC"/>
+    </linearGradient>
+    <radialGradient id="glanz" cx="0.3" cy="0.15" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="108" height="108" rx="24" fill="url(#sky)"/>
+  <rect width="108" height="108" rx="24" fill="url(#glanz)"/>
+  <g transform="translate(54 54) scale(1.22) translate(-54 -54)">
+  <!-- WLAN-Wellen, die vom Lautsprecher ausgehen -->
+  <g fill="#1E1E2E">
+    <path d="M33.93,45.71A30,30 0 0 1 74.07,45.71A4,4 0 0 1 68.72,51.65A22,22 0 0 0 39.28,51.65A4,4 0 0 1 33.93,45.71Z"/>
+    <path d="M25.23,36.04A43,43 0 0 1 82.77,36.04A4,4 0 0 1 77.42,41.99A35,35 0 0 0 30.58,41.99A4,4 0 0 1 25.23,36.04Z"/>
+  </g>
+  <!-- Runder Lautsprecher von vorn: Gehäuse, Membran, Staubkappe -->
+  <path d="M38,68A16,16 0 1 1 70,68A16,16 0 1 1 38,68Z" fill="#1E1E2E"/>
+  <path d="M43,68A11,11 0 1 1 65,68A11,11 0 1 1 43,68Z" fill="#B4E3F5"/>
+  <path d="M49.5,68A4.5,4.5 0 1 1 58.5,68A4.5,4.5 0 1 1 49.5,68Z" fill="#1E1E2E"/>
+  </g>
+</svg>

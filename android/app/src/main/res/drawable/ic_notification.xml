@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Benachrichtigungssymbol: weiße Silhouette des App-Symbols (Lautsprecher mit Schallwellen) -->
+<!-- Benachrichtigungssymbol: weiße Silhouette, kleine Detailstufe. Erzeugt von design/make_icons.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
-        android:pathData="M30,22h22a10,10 0,0 1,10 10v44a10,10 0,0 1,-10 10h-22a10,10 0,0 1,-10 -10v-44a10,10 0,0 1,10 -10z M41,38m-6,0a6,6 0,1 0,12 0a6,6 0,1 0,-12 0 M41,64m-13,0a13,13 0,1 0,26 0a13,13 0,1 0,-26 0" />
-    <path android:fillColor="#FFFFFF" android:pathData="M41,64m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:pathData="M72,44A14,14 0,0 1,72 66" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:pathData="M82,33A28,28 0,0 1,82 77" />
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="1.5" android:scaleY="1.5">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M38,68A16,16 0 1 1 70,68A16,16 0 1 1 38,68ZM43,68A11,11 0 1 1 65,68A11,11 0 1 1 43,68ZM49.5,68A4.5,4.5 0 1 1 58.5,68A4.5,4.5 0 1 1 49.5,68ZM33.93,45.71A30,30 0 0 1 74.07,45.71A4,4 0 0 1 68.72,51.65A22,22 0 0 0 39.28,51.65A4,4 0 0 1 33.93,45.71ZM25.23,36.04A43,43 0 0 1 82.77,36.04A4,4 0 0 1 77.42,41.99A35,35 0 0 0 30.58,41.99A4,4 0 0 1 25.23,36.04Z" />
+    </group>
 </vector>

@@ -1,13 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Einfarbige Fassung für "Designsymbole" ab Android 13 (das System färbt sie passend zum Hintergrund) -->
+<!-- Einfarbiges Symbol (Android 13+). Erzeugt von design/make_icons.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
-        android:pathData="M35,29h16a8,8 0,0 1,8 8v34a8,8 0,0 1,-8 8h-16a8,8 0,0 1,-8 -8v-34a8,8 0,0 1,8 -8z M43,42m-5,0a5,5 0,1 0,10 0a5,5 0,1 0,-10 0 M43,62m-11,0a11,11 0,1 0,22 0a11,11 0,1 0,-22 0" />
-    <path android:fillColor="#FFFFFF" android:pathData="M43,62m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M66,47A10,10 0,0 1,66 63" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M72,40A20,20 0,0 1,72 70" />
+    <path android:fillColor="#FF000000" android:fillType="evenOdd"
+        android:pathData="M39,68A15,15 0 1 1 69,68A15,15 0 1 1 39,68ZM43,68A11,11 0 1 1 65,68A11,11 0 1 1 43,68ZM49.5,68A4.5,4.5 0 1 1 58.5,68A4.5,4.5 0 1 1 49.5,68ZM36.77,48.86A25.75,25.75 0 0 1 71.23,48.86A2.75,2.75 0 0 1 67.55,52.95A20.25,20.25 0 0 0 40.45,52.95A2.75,2.75 0 0 1 36.77,48.86ZM30.75,42.18A34.75,34.75 0 0 1 77.25,42.18A2.75,2.75 0 0 1 73.57,46.26A29.25,29.25 0 0 0 34.43,46.26A2.75,2.75 0 0 1 30.75,42.18ZM24.73,35.49A43.75,43.75 0 0 1 83.27,35.49A2.75,2.75 0 0 1 79.59,39.57A38.25,38.25 0 0 0 28.41,39.57A2.75,2.75 0 0 1 24.73,35.49Z" />
 </vector>

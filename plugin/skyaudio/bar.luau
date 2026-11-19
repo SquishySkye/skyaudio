@@ -5,14 +5,19 @@
 local PANEL_ID = "skye/skyaudio:panel"
 local script = noctalia.pluginDir() .. "/skyaudiod.py"
 local snapshot = noctalia.state.get("skyaudio_snapshot") or {}
+-- Eigenes Symbol als Glyphen-Schrift (aus design/make_icons.py), damit es wie Text die Theme-Farbe annimmt:
+-- a = sendet (runder Lautsprecher mit WLAN-Wellen), b = aus (durchgestrichen), c = stumm (X statt Wellen)
+local iconFont = noctalia.loadFont("fonts/skyaudio3.otf")
 
 local function render()
   local device = snapshot.device or {}
   local sending = snapshot.enabled == true and snapshot.reachable == true
-  local glyph = snapshot.enabled == true and "device-speaker" or "device-speaker-off"  -- wie das App-Symbol: Lautsprecher
-  if sending and device.muted == true then glyph = "volume-3" end
+  local glyph = snapshot.enabled == true and "a" or "b"
+  if sending and device.muted == true then glyph = "c" end
   barWidget.render(ui.row({ gap = 4, align = "center", paddingH = 4, paddingV = 2 }, {
-    ui.glyph({ name = glyph, size = 16, color = sending and "primary" or "on_surface" }),
+    -- inkCentered: mittig nach sichtbarer Tinte wie die Tabler-Glyphen (sonst sitzt es auf der Grundlinie, ~5 px tief)
+    ui.label({ text = glyph, fontFamily = iconFont, fontSize = 16, baseline = "inkCentered",
+               color = sending and "primary" or "on_surface" }),
   }))
 
   local lines = { device.name or "SkyAudio" }

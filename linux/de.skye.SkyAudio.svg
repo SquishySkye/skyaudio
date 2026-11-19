@@ -1,21 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
-  <!-- SkyAudio-Symbol: Lautsprecher (Hoch- und Tieftöner), der seinen Ton per Funk bekommt.
-       Raster 108 wie Android-Adaptive-Icons; alles Wichtige liegt im sicheren Kreis (Radius 33 um die Mitte). -->
+  <!-- SkyAudio-Symbol: runder Lautsprecher, von dem WLAN-Wellen ausgehen (ab 48 px).
+       Erzeugt von design/make_icons.py – dort ändern, nicht hier. -->
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#89B4FA"/>
       <stop offset="1" stop-color="#74C7EC"/>
     </linearGradient>
+    <radialGradient id="glanz" cx="0.3" cy="0.15" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
   </defs>
   <rect width="108" height="108" rx="24" fill="url(#sky)"/>
-  <!-- Lautsprecher -->
-  <rect x="27" y="29" width="32" height="50" rx="8" fill="#1E1E2E"/>
-  <circle cx="43" cy="42" r="5" fill="#89DCEB"/>
-  <circle cx="43" cy="62" r="11" fill="#74C7EC"/>
-  <circle cx="43" cy="62" r="4.5" fill="#1E1E2E"/>
-  <!-- Funkwellen, die beim Lautsprecher ankommen -->
-  <g fill="none" stroke="#1E1E2E" stroke-width="5" stroke-linecap="round">
-    <path d="M66 47 A10 10 0 0 1 66 63"/>
-    <path d="M72 40 A20 20 0 0 1 72 70"/>
+  <rect width="108" height="108" rx="24" fill="url(#glanz)"/>
+  <g transform="translate(54 54) scale(1.22) translate(-54 -54)">
+  <!-- WLAN-Wellen, die vom Lautsprecher ausgehen -->
+  <g fill="#1E1E2E">
+    <path d="M36.77,48.86A25.75,25.75 0 0 1 71.23,48.86A2.75,2.75 0 0 1 67.55,52.95A20.25,20.25 0 0 0 40.45,52.95A2.75,2.75 0 0 1 36.77,48.86Z"/>
+    <path d="M30.75,42.18A34.75,34.75 0 0 1 77.25,42.18A2.75,2.75 0 0 1 73.57,46.26A29.25,29.25 0 0 0 34.43,46.26A2.75,2.75 0 0 1 30.75,42.18Z"/>
+    <path d="M24.73,35.49A43.75,43.75 0 0 1 83.27,35.49A2.75,2.75 0 0 1 79.59,39.57A38.25,38.25 0 0 0 28.41,39.57A2.75,2.75 0 0 1 24.73,35.49Z"/>
+  </g>
+  <!-- Runder Lautsprecher von vorn: Gehäuse, Membran, Staubkappe -->
+  <path d="M39,68A15,15 0 1 1 69,68A15,15 0 1 1 39,68Z" fill="#1E1E2E"/>
+  <path d="M43,68A11,11 0 1 1 65,68A11,11 0 1 1 43,68Z" fill="#B4E3F5"/>
+  <path d="M49.5,68A4.5,4.5 0 1 1 58.5,68A4.5,4.5 0 1 1 49.5,68Z" fill="#1E1E2E"/>
   </g>
 </svg>

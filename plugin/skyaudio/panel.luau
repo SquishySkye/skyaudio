@@ -33,6 +33,9 @@ local function hint(text, color)
   return ui.label({ text = text, fontSize = 11, color = color or "on_surface_variant", maxLines = 4 })
 end
 
+-- App-Symbol als Glyphen-Schrift (siehe bar.luau): a = an, b = aus
+local iconFont = noctalia.loadFont("fonts/skyaudio3.otf")
+
 local function card(title, children, glyph)
   local head = {}
   if glyph then table.insert(head, ui.glyph({ name = glyph, size = 16, color = "primary" })) end
@@ -211,7 +214,8 @@ render = function()
 
   panel.render(ui.column({ flexGrow = 1, gap = 10, align = "stretch", padding = 4 }, {
     ui.row({ gap = 8, align = "center" }, {
-      ui.glyph({ name = enabled and "device-speaker" or "device-speaker-off", size = 20, color = (enabled and reachable) and "primary" or "on_surface_variant" }),
+      ui.label({ text = enabled and "a" or "b", fontFamily = iconFont, fontSize = 22, baseline = "inkCentered",
+                 color = (enabled and reachable) and "primary" or "on_surface_variant" }),
       ui.column({ flexGrow = 1, gap = 0 }, {
         ui.label({ text = (device and device.name) or "SkyAudio", fontWeight = "bold", fontSize = 18 }),
         hint(subtitle),
