@@ -1,0 +1,293 @@
+<title>SkyAudio Übersicht</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: eine ruhige Lesespalte (Signalweg als Kette, Vergleich als Tabelle), Farben aus der SkyAudio-Weboberfläche */
+:root {
+  --bg: #f4f7fb;
+  --surface: #ffffff;
+  --fg: #1b2333;
+  --muted: #5a667c;
+  --line: #d8e0ec;
+  --accent: #1f7fb0;
+  --accent-soft: #e2f1f9;
+  --good: #1d7a4a;
+  --good-soft: #e3f4ea;
+  --weak: #a3530f;
+  --weak-soft: #fbeedd;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1e1e2e; --surface: #262739; --fg: #cdd6f4; --muted: #a6adc8; --line: #3a3c52;
+    --accent: #74c7ec; --accent-soft: #2a3a50; --good: #a6e3a1; --good-soft: #263a2e; --weak: #f9c784; --weak-soft: #3d3324;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1e1e2e; --surface: #262739; --fg: #cdd6f4; --muted: #a6adc8; --line: #3a3c52;
+  --accent: #74c7ec; --accent-soft: #2a3a50; --good: #a6e3a1; --good-soft: #263a2e; --weak: #f9c784; --weak-soft: #3d3324;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font: 16px/1.6 var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 40px 64px;
+}
+main { max-width: 860px; margin: 0 auto; display: grid; gap: 56px; }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.2rem, 5vw, 3.2rem); letter-spacing: -0.02em; }
+h2 { font-size: 1.6rem; letter-spacing: -0.01em; }
+h3 { font-size: 1.05rem; }
+p { margin: 0; max-width: 65ch; }
+.lead { font-size: 1.15rem; color: var(--muted); }
+.eyebrow { font: 600 0.75rem/1 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); }
+section { display: grid; gap: 20px; }
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* Kopf mit Symbol */
+header { display: grid; gap: 16px; }
+.brand { display: flex; align-items: center; gap: 14px; }
+.brand svg { width: 56px; height: 56px; flex: none; }
+
+/* Eckdaten */
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.fact { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; display: grid; gap: 4px; }
+.fact b { font: 600 1.45rem/1.2 var(--font-display); }
+.fact span { color: var(--muted); font-size: 0.9rem; }
+
+/* Signalweg als Kette */
+.chain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+.stage { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; min-width: 0; flex: 1 1 140px; display: grid; gap: 2px; }
+.stage.core { background: var(--accent-soft); border-color: transparent; flex-basis: 220px; }
+.stage small { color: var(--muted); font-size: 0.82rem; line-height: 1.4; }
+.arrow { align-self: center; color: var(--muted); font-family: var(--font-mono); }
+
+/* Funktionsgruppen */
+.features { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 28px 32px; }
+.features div { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.features ul { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; color: var(--fg); }
+.features li::marker { color: var(--accent); }
+
+/* Tabellen */
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: none; }
+thead th { font: 600 0.78rem/1.3 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); background: var(--bg); }
+tbody th { font-weight: 600; white-space: nowrap; }
+td.sky { background: var(--accent-soft); }
+.tag { display: inline-block; font: 600 0.72rem/1.6 var(--font-mono); padding: 0 7px; border-radius: 99px; margin-right: 4px; }
+.tag.good { background: var(--good-soft); color: var(--good); }
+.tag.weak { background: var(--weak-soft); color: var(--weak); }
+.note { color: var(--muted); font-size: 0.85rem; }
+
+/* Grenzen */
+.limits { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.limits li { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+.limits b { font-weight: 600; }
+
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--line); padding-top: 20px; }
+@media (max-width: 520px) { .arrow { display: none; } }
+</style>
+
+<main>
+  <header>
+    <div class="brand">
+      <!-- dasselbe Symbol wie die Apps: Lautsprecher mit Schallwellen -->
+      <svg viewBox="0 0 108 108" role="img" aria-label="SkyAudio-Symbol">
+        <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#89B4FA"/><stop offset="1" stop-color="#74C7EC"/></linearGradient></defs>
+        <rect width="108" height="108" rx="24" fill="url(#g)"/>
+        <rect x="27" y="29" width="32" height="50" rx="8" fill="#1E1E2E"/>
+        <circle cx="43" cy="42" r="5" fill="#89DCEB"/><circle cx="43" cy="62" r="11" fill="#74C7EC"/><circle cx="43" cy="62" r="4.5" fill="#1E1E2E"/>
+        <g fill="none" stroke="#1E1E2E" stroke-width="5" stroke-linecap="round"><path d="M66 47 A10 10 0 0 1 66 63"/><path d="M72 40 A20 20 0 0 1 72 70"/></g>
+      </svg>
+      <div>
+        <div class="eyebrow">WLAN-Audioempfänger</div>
+        <h1>SkyAudio</h1>
+      </div>
+    </div>
+    <p class="lead">Ein kleiner Empfänger mit ESP32-S3 und Hi-Fi-DAC. PC, Laptop und Handy schicken ihren Ton per WLAN dorthin,
+      unkomprimiert und mit wenig Verzögerung. Am Ausgang hängen Kopfhörer oder ein Verstärker. Ohne Heimnetz öffnet der
+      Empfänger einen eigenen Hotspot, so läuft es auch unterwegs.</p>
+  </header>
+
+  <section aria-labelledby="facts">
+    <h2 id="facts">Auf einen Blick</h2>
+    <div class="facts">
+      <div class="fact"><b class="num">bis 32 Bit</b><span>unkomprimiertes PCM, 44,1 oder 48 kHz</span></div>
+      <div class="fact"><b class="num">≈ 20–60 ms</b><span>Verzögerung nah am Router, regelt sich selbst</span></div>
+      <div class="fact"><b class="num">4 Geräte</b><span>gleichzeitig, mit Vorrang und Lautstärke je Gerät</span></div>
+      <div class="fact"><b class="num">AES-256</b><span>verschlüsselter Ton auf Wunsch, mit Passwort</span></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="path">
+    <h2 id="path">Der Weg des Tons</h2>
+    <div class="chain" role="list">
+      <div class="stage" role="listitem"><b>Sender</b><small>PC, Laptop oder Handy greift den Systemton ab</small></div>
+      <span class="arrow" aria-hidden="true">→</span>
+      <div class="stage" role="listitem"><b>WLAN</b><small>UDP-Pakete zu je 2,5 ms, verlorene werden nachgeschickt</small></div>
+      <span class="arrow" aria-hidden="true">→</span>
+      <div class="stage core" role="listitem"><b>ESP32-S3</b><small>Puffer und Taktausgleich je Gerät, Mischer, Raumklang, 10-Band-EQ, Lautstärke, Limiter</small></div>
+      <span class="arrow" aria-hidden="true">→</span>
+      <div class="stage" role="listitem"><b>PCM5102A</b><small>32-Bit-DAC über I2S</small></div>
+      <span class="arrow" aria-hidden="true">→</span>
+      <div class="stage" role="listitem"><b>Ausgang</b><small>Kopfhörer, Aktivboxen oder Verstärker</small></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="features">
+    <h2 id="features">Was es kann</h2>
+    <div class="features">
+      <div>
+        <h3>Klang</h3>
+        <ul>
+          <li>16, 24 oder 32 Bit, ohne Datenkompression</li>
+          <li>10-Band-Equalizer mit eigenen Voreinstellungen</li>
+          <li>Virtueller 7.1-Raumklang für Kopfhörer</li>
+          <li>Balance, Mono, Kanäle tauschen, Limiter</li>
+          <li>Ein- und Ausblenden statt Knacken</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Verbindung</h3>
+        <ul>
+          <li>Puffer passt sich automatisch an das WLAN an: klein am Router, größer bei schwachem Signal</li>
+          <li>Verlorene Pakete fordert der Empfänger nach, Reste werden unhörbar überbrückt</li>
+          <li>Größere Pakete und weniger Bit, wenn der Funk schwach wird</li>
+          <li>Pausiert Musik und Videos beim Sender, wenn die Verbindung abreißt</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Mehrere Geräte</h3>
+        <ul>
+          <li>Bis zu 4 Sender gleichzeitig, auch mit 44,1 und 48 kHz gemischt</li>
+          <li>Lautstärke je Gerät, der Empfänger merkt sich jedes</li>
+          <li>Ein Gerät mit Vorrang macht die anderen leiser, stumm oder pausiert sie</li>
+          <li>Ohne Vorrang gewinnt der neueste Stream, danach kommen die anderen zurück</li>
+          <li>Einstellbares Überblenden zwischen den Quellen</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Unterwegs und Energie</h3>
+        <ul>
+          <li>Eigener Hotspot, auch zusätzlich zum Heim-WLAN</li>
+          <li>Handy-App verbindet sich selbst mit dem Hotspot</li>
+          <li>Ruhemodus ohne Ton, Tiefschlaf ohne Verbindung</li>
+          <li>Akkuanzeige und Schutz bei fast leerem Akku</li>
+          <li>Status-LED nur bei Problemen</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Sicherheit</h3>
+        <ul>
+          <li>AES-256-GCM: Fremde im WLAN hören nicht mit und können keinen Ton einschleusen</li>
+          <li>Schutz gegen wiederholte Pakete je Sender</li>
+          <li>Passwort für die Weboberfläche</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Bedienung</h3>
+        <ul>
+          <li>Linux: Leistensymbol in SkyOS, GTK-App für andere Desktops</li>
+          <li>Windows: WinUI-3-App im Infobereich</li>
+          <li>Android: App in Material 3</li>
+          <li>Weboberfläche mit Live-Pegel, Updates per WLAN</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="quality">
+    <h2 id="quality">Wie gut ist die Qualität?</h2>
+    <p>Der Ton kommt bitgenau so an, wie der Sender ihn abschickt. Es gibt keine verlustbehaftete Kompression wie bei MP3,
+      AAC oder Bluetooth-Codecs. Was am Ende zählt, entscheidet vor allem der DAC.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Merkmal</th><th>Wert</th><th>Was das bedeutet</th></tr></thead>
+        <tbody>
+          <tr><th>Übertragung</th><td class="num">PCM 16/24/32 Bit, 44,1/48 kHz</td><td>Verlustfrei, etwa 1,5 Mbit/s bei 16 Bit und 3 Mbit/s bei 32 Bit</td></tr>
+          <tr><th>DAC</th><td class="num">PCM5102A, 112 dB Dynamik</td><td>Herstellerangabe. Real löst er etwa 19 Bit auf, mehr als jede CD (16 Bit)</td></tr>
+          <tr><th>Taktausgleich</th><td class="num">Sinc-Resampler, 16 Stützstellen</td><td>Gleicht die Uhrabweichung von Sender und Empfänger aus (typisch 10–200 ppm), ohne hörbare Tonhöhenänderung</td></tr>
+          <tr><th>Verzögerung</th><td class="num">≈ 20–60 ms</td><td>Puffer 6–55 ms am Router, dazu 2,5 ms Paket und 3 ms Ausgang. Lippensynchron für Videos</td></tr>
+          <tr><th>Weit weg vom Router</th><td class="num">bis ≈ −85 dBm</td><td>Der Puffer wächst bis 200–800 ms, je nach Einstellung „Verbindung“ oder „Qualität“. Gemessen: bei −82 dBm noch spielbar</td></tr>
+          <tr><th>Paketverlust</th><td class="num">Nachfordern + Verdecken</td><td>Fehlendes wird beim Sender nachgefordert. Im Test bei 5 % Verlust: 0 hörbar fehlende Stellen</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Messwerte stammen aus Tests am echten Gerät und gegen den Empfänger-Simulator. Die DAC-Werte sind Datenblattangaben.</p>
+  </section>
+
+  <section aria-labelledby="compare">
+    <h2 id="compare">Im Vergleich</h2>
+    <p>Bluetooth, Chromecast und AirPlay lösen ähnliche Aufgaben, setzen aber andere Schwerpunkte. Die Werte sind typische
+      Angaben und hängen von Gerät und Codec ab.</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th></th><th>SkyAudio</th><th>Bluetooth</th><th>Chromecast</th><th>AirPlay 2</th></tr>
+        </thead>
+        <tbody>
+          <tr><th>Klang</th>
+            <td class="sky"><span class="tag good">verlustfrei</span>PCM bis 32 Bit / 48 kHz</td>
+            <td><span class="tag weak">komprimiert</span>SBC ≈ 330 kbit/s, AAC ≈ 256, aptX HD 576, LDAC bis 990</td>
+            <td>Je nach App; vom PC nur ein Browser-Tab, komprimiert</td>
+            <td><span class="tag good">verlustfrei</span>ALAC, 16 Bit / 44,1 kHz</td></tr>
+          <tr><th>Verzögerung</th>
+            <td class="sky"><span class="tag good">gering</span>≈ 20–60 ms</td>
+            <td>≈ 150–250 ms, mit aptX LL ≈ 40 ms</td>
+            <td><span class="tag weak">hoch</span>≈ 1–2 s, Videos gleichen das aus</td>
+            <td><span class="tag weak">hoch</span>≈ 2 s gepuffert, Videos gleichen das aus</td></tr>
+          <tr><th>Reichweite</th>
+            <td class="sky">So weit das WLAN reicht, unterwegs eigener Hotspot</td>
+            <td><span class="tag weak">kurz</span>≈ 10 m, durch Wände weniger</td>
+            <td>So weit das WLAN reicht</td>
+            <td>So weit das WLAN reicht</td></tr>
+          <tr><th>Mehrere Quellen</th>
+            <td class="sky"><span class="tag good">4 gemischt</span>Vorrang, Lautstärke je Gerät</td>
+            <td>Meist 2 verbunden, nur eine spielt</td>
+            <td>Eine zur Zeit</td>
+            <td>Eine zur Zeit</td></tr>
+          <tr><th>Systemton vom PC</th>
+            <td class="sky">Linux, Windows, Android</td>
+            <td>Überall</td>
+            <td>Nur Chrome-Tab</td>
+            <td>Nur Apple-Geräte</td></tr>
+          <tr><th>Mehrere Räume synchron</th>
+            <td class="sky"><span class="tag weak">nein</span>ein Empfänger je Stream</td>
+            <td>Nein</td>
+            <td><span class="tag good">ja</span>Lautsprechergruppen</td>
+            <td><span class="tag good">ja</span>mehrere Lautsprecher</td></tr>
+          <tr><th>Braucht</th>
+            <td class="sky">Nur WLAN, kein Internet, kein Konto</td>
+            <td>Nichts außer Kopplung</td>
+            <td>Google-Home-Einrichtung, meist Internet</td>
+            <td>Apple-Gerät oder Zusatzsoftware</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Kurz: Gegenüber Bluetooth klingt SkyAudio besser, reicht weiter und mischt mehrere Geräte. Gegenüber Chromecast und
+      AirPlay ist die Verzögerung viel kleiner, und es nimmt den ganzen Systemton vom PC. Mehrere Räume synchron beschallen
+      können dagegen nur Chromecast und AirPlay.</p>
+  </section>
+
+  <section aria-labelledby="limits">
+    <h2 id="limits">Grenzen</h2>
+    <ul class="limits">
+      <li><b>Nur 2,4-GHz-WLAN (WLAN 4).</b> Der ESP32-S3 kann kein 5 GHz. Für Ton reicht das, im vollen 2,4-GHz-Band steigt aber der Puffer.</li>
+      <li><b>Der Akku stört den Funk.</b> Liegt die Antenne am Akku, kostet das etwa 7–10 dB. Antenne über den Akkurand hinaus legen.</li>
+      <li><b>Kein Abspielen von Diensten.</b> Spotify und Co. laufen auf dem Sender. Der Empfänger spielt nur, was ein Gerät ihm schickt.</li>
+      <li><b>Android sperrt manche Apps.</b> Apps mit Kopierschutz erlauben das Abgreifen ihres Tons nicht.</li>
+      <li><b>Keine Multiroom-Synchronisation.</b> Mehrere Empfänger gleichzeitig laufen nicht taktgenau zueinander.</li>
+      <li><b>Selbstbau.</b> Kein zertifiziertes Gerät. Die Windows-App ist bisher nur auf dem Bauserver getestet, nicht an einer echten Soundkarte.</li>
+    </ul>
+  </section>
+
+  <footer>SkyAudio · Firmware für ESP32-S3 mit PCM5102A · Sender für Linux, Windows und Android · Stand November 2026</footer>
+</main>
