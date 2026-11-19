@@ -12,7 +12,7 @@ namespace SkyAudio
     /// (GHASH) ist eine einfache Multiplikation im Körper GF(2^128). Geprüft wird das gegen den NIST-Testvektor
     /// (Program --test-gcm) und Ende-zu-Ende gegen OpenSSL im Simulator.
     /// </summary>
-    public sealed class AesGcmSealer : IDisposable
+    public sealed class AesGcmSealer : IPacketSealer
     {
         public const uint MagicEncrypted = 0x45594B53; // "SKYE"
         public const int NonceBytes = 12;

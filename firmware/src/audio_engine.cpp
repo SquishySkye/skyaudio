@@ -146,6 +146,14 @@ void AudioEngine::changeSampleRate(uint32_t sampleRate) {
   i2s_channel_enable(channel);
 }
 
+#ifdef SKYAUDIO_TASK_STATS
+// Messfassung: Zeit je Schritt im Netzwerk-Task (µs, aufsummiert), ausgegeben in roomStatusJson
+std::atomic<uint32_t> gNetPackets{0}, gNetOpenUs{0}, gNetCoreUs{0}, gNetAfterUs{0};
+#define SKY_T(name) const int64_t name = esp_timer_get_time()
+#else
+#define SKY_T(name)
+#endif
+
 void AudioEngine::networkTaskEntry(void* self) { static_cast<AudioEngine*>(self)->networkTask(); }
 void AudioEngine::audioTaskEntry(void* self) { static_cast<AudioEngine*>(self)->audioTask(); }
 
@@ -165,10 +173,21 @@ void AudioEngine::networkTask() {
   // statisch: 1,5 KB wären auf dem Task-Stack unnötig knapp.
   static uint8_t packet[kMaxPacketBytes + 1];
   static uint8_t clearPacket[kMaxPacketBytes + 1];  // entschlüsselte Fassung eines SKYE-Pakets
+  // Schutz für Kern 0: Beim Stream-Start (Puffer füllen, Nachforderungen) und bei Hi-Res kommen zeitweise mehr
+  // Pakete, als Funk, lwIP und dieser Task zusammen schaffen. Dann wartet der Task nie, und der Leerlauf-Task
+  // kommt nicht dran: Task-Watchdog, Neustart (zweimal bei 96 kHz passiert). Darum spätestens alle 20 ms einen
+  // Tick Pause, egal wie viel ansteht. Kostet höchstens 5 % Empfangszeit; was dabei verloren geht, holt die
+  // Nachforderung. (Zählen "Pakete ohne Warten" reichte nicht: Unter Last dauert schon recvfrom über 200 µs.)
+  int64_t lastPauseUs = esp_timer_get_time();
   for (;;) {
     sockaddr_in source = {};
     socklen_t sourceLength = sizeof(source);
     const int received = recvfrom(socketFd, packet, sizeof(packet), 0, reinterpret_cast<sockaddr*>(&source), &sourceLength);
+    const int64_t nowUs = esp_timer_get_time();
+    if (nowUs - lastPauseUs >= 20000) {
+      vTaskDelay(1);
+      lastPauseUs = esp_timer_get_time();
+    }
     if (received < 4) continue;
 
     uint32_t magic;
@@ -184,15 +203,25 @@ void AudioEngine::networkTask() {
       sendto(socketFd, reply, sizeof(kMagicReply) + length, 0, reinterpret_cast<sockaddr*>(&source), sourceLength);
       continue;
     }
-    if (magic == kMagicEncrypted) {
+    if (magic == kMagicEncrypted || magic == kMagicEncryptedChaCha) {
       size_t clearLength = 0;
+      SKY_T(t0);
       const AudioCrypto::Result opened = crypto_.open(packet, static_cast<size_t>(received), clearPacket, clearLength);
+      SKY_T(t1);
       if (opened == AudioCrypto::Result::Ok) {
         if (core_.onPacket(clearPacket, clearLength, millis()) == AudioCore::PacketResult::Accepted) {
           handleAccepted(socketFd, clearPacket, source);
         }
+        SKY_T(t2);
         sendNacks(socketFd);
         sendPauseRequests(socketFd);
+#ifdef SKYAUDIO_TASK_STATS
+        const int64_t t3 = esp_timer_get_time();
+        gNetPackets.fetch_add(1);
+        gNetOpenUs.fetch_add(static_cast<uint32_t>(t1 - t0));
+        gNetCoreUs.fetch_add(static_cast<uint32_t>(t2 - t1));
+        gNetAfterUs.fetch_add(static_cast<uint32_t>(t3 - t2));
+#endif
       } else if (opened == AudioCrypto::Result::Rejected) {
         authFailures_.fetch_add(1, std::memory_order_relaxed);  // falsches Passwort, gefälscht oder zu alt
       }  // Duplicate: doppelte Nachlieferung, still verwerfen

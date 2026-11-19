@@ -130,6 +130,9 @@ class StreamLane {
   // Wie viele Grundpakete ein Sender gerade zusammenfassen soll (1 oder 2). Größere Pakete halbieren die Zahl
   // der Funkübertragungen; bei schwachem Signal staut sich dann weniger im Router.
   uint8_t packMultiplier() const {
+    // Hi-Res (über 48 kHz): immer große Pakete. Jedes Paket kostet auf Kern 0 einen festen Anteil (Empfang,
+    // Prüfsumme, Puffer); bei 96 kHz und kleinen Paketen wären das 750 je Sekunde und Kern 0 liefe voll.
+    if (outputRate_.load(std::memory_order_relaxed) > 48000) return 2;
     if (!adaptivePackets_.load(std::memory_order_relaxed)) return 1;
     const uint8_t level = linkLevel_.load(std::memory_order_relaxed);
     // Qualität bündelt erst bei schwachem Funk, sonst schon ab "mittel".

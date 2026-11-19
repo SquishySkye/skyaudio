@@ -30,9 +30,13 @@ namespace SkyAudio
             _isFloat = input.Encoding == WaveFormatEncoding.IeeeFloat ||
                        (input is WaveFormatExtensible extensible && extensible.SubFormat == IeeeFloatSubtype);
 
-            bool nativeRate = input.SampleRate == 44100 || input.SampleRate == 48000;
+            // Hi-Res: 88,2 und 96 kHz gehen unverändert hinaus (Empfänger ab Firmware mit "maxRate" 96000).
+            // Höhere Raten (176,4/192 kHz) rechnet die App auf 88,2/96 kHz herunter, niedrigere auf 44,1/48 kHz.
+            int rate = input.SampleRate;
+            bool nativeRate = rate == 44100 || rate == 48000 || rate == 88200 || rate == 96000;
             // Vielfache von 44,1 kHz bleiben in ihrer Familie, das ist für die Umrechnung am gutmütigsten.
-            OutputRate = nativeRate ? input.SampleRate : (input.SampleRate % 44100 == 0 ? 44100 : 48000);
+            bool family441 = rate % 44100 == 0 || rate % 11025 == 0;
+            OutputRate = nativeRate ? rate : rate > 96000 ? (family441 ? 88200 : 96000) : (family441 ? 44100 : 48000);
             if (!nativeRate)
             {
                 _resampler = new WdlResampler();

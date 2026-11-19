@@ -156,6 +156,11 @@ class Window(Adw.ApplicationWindow):
                                        subtitle="Wie beim Abziehen von Kopfhörern: Musik und Videos halten an.")
         self.pause_row.connect("notify::active", self.on_pause_toggled)
         self.stream_group.add(self.pause_row)
+        # Hi-Res: Senke mit 96 kHz (bis 24 Bit verlustfrei); wie der Schalter im Noctalia-Panel
+        self.hires_row = Adw.SwitchRow(title="Hi-Res (96 kHz)",
+                                       subtitle="Verlustfrei bis 24 Bit. Braucht guten Funk und Firmware mit 96 kHz.")
+        self.hires_row.connect("notify::active", self.on_hires_toggled)
+        self.stream_group.add(self.hires_row)
         page.add(self.stream_group)
 
     def build_devices(self, page):
@@ -262,6 +267,7 @@ class Window(Adw.ApplicationWindow):
                     row.set_visible(label in values)
                     row.value.set_label(values.get(label, ""))
             self.pause_row.set_active(snap.get("pauseOnLoss", True) is not False)
+            self.hires_row.set_active(bool(snap.get("hires")))
 
             self.render_devices()
             self.search_spinner.set_visible(bool(snap.get("scanning")))
@@ -337,6 +343,10 @@ class Window(Adw.ApplicationWindow):
     def on_pause_toggled(self, row, _param):
         if not self.rendering:
             self.command("pause-on-loss", "1" if row.get_active() else "0")
+
+    def on_hires_toggled(self, row, _param):
+        if not self.rendering:
+            self.command("hires", "1" if row.get_active() else "0")
 
     def on_device_toggled(self, check, ip):
         if not self.rendering and check.get_active() and ip != self.snapshot.get("host"):

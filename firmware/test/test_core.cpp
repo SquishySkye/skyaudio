@@ -1327,6 +1327,63 @@ void testRoomsPlayInSync() {
 }
 
 
+
+// Hi-Res: Nach einem beendeten 48-kHz-Stream stellt ein 96-kHz-Stream die Ausgabe auf 96 kHz um (spielt also ohne
+// Herunterrechnen) und klingt sauber. Früher blieb die Rate stehen, solange der alte Sender die Spur belegte.
+void testHiResRateSwitch() {
+  std::printf("Hi-Res: 96-kHz-Stream nach 48-kHz-Stream stellt die Ausgabe um\n");
+  MultiFixture f(mixParams(0));
+  std::vector<float> block(kBlock * 2), out96;
+  double t = 0.0;
+  uint32_t sent48 = 0, sent96 = 0;
+  const auto audio = [&](uint32_t id, uint32_t rate, uint32_t index, double hz) {
+    std::vector<uint8_t> bytes(sizeof(PacketHeader) + kFramesPerPacket * 4);
+    PacketHeader header{kMagicAudio, kProtocolVersion, 0, 0, 2, rate, id, index};
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    auto* p = reinterpret_cast<int16_t*>(bytes.data() + sizeof(header));
+    for (uint32_t n = 0; n < kFramesPerPacket; ++n) {
+      const auto v = static_cast<int16_t>(std::lround(0.4 * 32767.0 * std::sin(2.0 * kPi * hz * (index + n) / rate)));
+      p[2 * n] = p[2 * n + 1] = v;
+    }
+    return bytes;
+  };
+  while (t < 6.0) {
+    const uint32_t nowMs = static_cast<uint32_t>(t * 1000.0);
+    if (t < 1.5) {
+      while (sent48 + kFramesPerPacket <= static_cast<uint32_t>(t * 48000)) {
+        const auto bytes = audio(1, 48000, sent48, 440.0);
+        f.core.onPacket(bytes.data(), bytes.size(), nowMs);
+        sent48 += kFramesPerPacket;
+      }
+    } else if (sent48 != UINT32_MAX) {
+      PacketHeader stop{kMagicAudio, kProtocolVersion, 1, 0, 2, 48000, 1, sent48};  // Stream-Ende
+      f.core.onPacket(reinterpret_cast<const uint8_t*>(&stop), sizeof(stop), nowMs);
+      sent48 = UINT32_MAX;
+    }
+    if (t >= 2.5) {
+      while (sent96 + kFramesPerPacket <= static_cast<uint32_t>((t - 2.5) * 96000)) {
+        const auto bytes = audio(2, 96000, sent96, 1000.0);
+        f.core.onPacket(bytes.data(), bytes.size(), nowMs);
+        sent96 += kFramesPerPacket;
+      }
+    }
+    const uint32_t rate = f.core.outputRate();  // der DAC läuft mit der aktuellen Ausgaberate
+    f.core.render(block.data(), kBlock, nowMs);
+    if (t > 4.0 && rate == 96000) for (uint32_t n = 0; n < kBlock; ++n) out96.push_back(block[2 * n]);
+    t += static_cast<double>(kBlock) / rate;
+  }
+  CHECK(f.core.outputRate() == 96000, "Ausgaberate %u statt 96000", f.core.outputRate());
+  // Pegel des 1-kHz-Tons in der 96-kHz-Ausgabe (Goertzel mit 96 kHz)
+  double re = 0, im = 0;
+  for (size_t i = 0; i < out96.size(); ++i) {
+    re += out96[i] * std::cos(2.0 * kPi * 1000.0 * i / 96000.0);
+    im -= out96[i] * std::sin(2.0 * kPi * 1000.0 * i / 96000.0);
+  }
+  const double level = out96.empty() ? 0.0 : 2.0 * std::hypot(re, im) / static_cast<double>(out96.size());
+  std::printf("  Ausgabe %u Hz, 1-kHz-Pegel %.3f (erwartet ~0,4), %zu Frames bei 96 kHz\n", f.core.outputRate(), level, out96.size());
+  CHECK(level > 0.36 && level < 0.44, "Pegel %.3f", level);
+}
+
 void testChaChaPolyRfc8439() {
   std::printf("Raum-Verschlüsselung: ChaCha20-Poly1305 nach RFC 8439\n");
   uint8_t key[32];
@@ -1388,6 +1445,7 @@ int main() {
   testMoreSendersThanLanes();
   testRoomsPlayInSync();
   testChaChaPolyRfc8439();
+  testHiResRateSwitch();
 
   if (failures > 0) {
     std::printf("\n%d Prüfungen fehlgeschlagen\n", failures);

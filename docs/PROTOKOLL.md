@@ -41,6 +41,24 @@ Schlüssel = `PBKDF2-HMAC-SHA256(Passwort, "SkyAudio-Schluessel-v1", 10000 Runde
 damit dasselbe Passwort auf mehreren Empfängern gilt. Das Gerät verwirft Pakete, deren Zähler mehr als 64 hinter dem
 höchsten gesehenen liegt oder schon da war (Schutz gegen Wiedereinspielen).
 
+### Verschlüsselt mit ChaCha20-Poly1305 (`SKYX`)
+
+Gleicher Aufbau wie `SKYE` (Kopf als AAD mit `magic` = `SKYX` = `0x58594B53`, Nonce 12, Chiffrat, Prüfsumme 16),
+aber ChaCha20-Poly1305 nach RFC 8439 mit eigenem Schlüssel:
+`PBKDF2-HMAC-SHA256(Passwort, "SkyAudio-ChaCha-v1", 10000 Runden, 32 Byte)`. Gleicher Wiedereinspielschutz.
+
+Grund: Auf dem ESP32-S3 in Software gemessen 1 KB in 276 µs statt 888 µs (AES-GCM, dessen GHASH ohne 64-Bit-
+Befehle teuer ist). Bei 96 kHz/24 Bit hätte AES-GCM Kern 0 fast voll belegt. Der Empfänger nimmt beide Formate;
+Sender nehmen `SKYX`, wenn die Suche `"ciphers": ["aes-gcm", "chacha20"]` meldet, sonst `SKYE`.
+
+### Hi-Res
+
+Abtastraten 44,1 / 48 / 88,2 / 96 kHz, Formate S16/S24/S32. Die Suche meldet `"maxRate": 96000`. Beginnt nach Ruhe
+ein Stream, stellt der Empfänger den DAC auf dessen Rate (kein Umrechnen); weitere Sender mit anderer Rate rechnet
+ihre Spur um. Über 48 kHz fordert der Empfänger immer große Pakete an (Paketfaktor 2). 192 kHz geht nicht: Kern 0
+lief dabei voll (Task-Watchdog). Gemessen bei 96 kHz/24 Bit mit `SKYX`: Kern 0 ~30 % frei, Kern 1 ~40 % frei.
+Die Bittiefe richtet sich wie bisher nach Funk und Priorität (24 Bit bei mittlerem Funk nur mit „Qualität“).
+
 Auf dem ESP32-S3 rechnet AES-GCM in Software (`core/aes_gcm`), nicht in der AES-Hardware: Deren DMA-Weg blieb unter
 Last (Leiter mehrerer Räume) endlos hängen, der Task-Watchdog startete das Gerät neu. Das Paketformat ist unverändert.
 

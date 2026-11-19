@@ -3,7 +3,7 @@
 // Die Senke taucht im System als normales Ausgabegerät auf. Das Programm läuft dauerhaft, während das Ziel
 // über stdin gewechselt wird, denn manche Player pausieren, wenn ihre Senke verschwindet.
 //
-//   skyaudio-send [--host IP] [--port N] [--rate 44100|48000] [--bits 16|24|32 (Obergrenze)]
+//   skyaudio-send [--host IP] [--port N] [--rate 44100|48000|88200|96000] [--bits 16|24|32 (Obergrenze)]
 //                 [--name node_name] [--description TEXT]
 //
 // Befehle auf stdin (zeilenweise):  host <IP> | host -  (kein Ziel) | key <Passwort> | key -  (unverschlüsselt) | quit
@@ -52,12 +52,16 @@
 #define SKY_NONCE_BYTES 12
 #define SKY_TAG_BYTES 16
 #define SKY_KEY_SALT "SkyAudio-Schluessel-v1"
+// SKYX: wie SKYE, aber ChaCha20-Poly1305 mit eigenem Schlüssel. Auf dem ESP32-S3 ~3× schneller zu entschlüsseln,
+// erst damit reicht er für Hi-Res. Der Dienst schaltet per stdin "cipher chacha20" um, wenn das Gerät es meldet.
+#define SKY_MAGIC_ENCRYPTED_CHACHA 0x58594B53u  // "SKYX"
+#define SKY_CHACHA_KEY_SALT "SkyAudio-ChaCha-v1"
 #define SKY_KEY_ITERATIONS 10000
 #define SKY_MAGIC_FEEDBACK 0x46594B53u  // "SKYF": Gerät meldet den gewünschten Paketfaktor (1 oder 2)
 #define SKY_MAX_PAYLOAD 1440u           // passt mit Kopf und Verschlüsselung in ein WLAN-Paket ohne Fragmente
 #define SKY_MAGIC_NACK 0x4E594B53u      // "SKYN": Gerät fordert fehlende Pakete nach
 #define SKY_MAX_WIRE (20u + 12u + SKY_MAX_PAYLOAD + 16u)
-#define HISTORY_PACKETS 512u            // gesendete Pakete der letzten ~1,4 s, für Nachforderungen
+#define HISTORY_PACKETS 1024u           // gesendete Pakete: ~2,7 s bei 48 kHz, ~2 s bei 96 kHz (Nachforderungen)
 #define SKY_VERSION 1
 #define SKY_TYPE_AUDIO 0
 #define SKY_TYPE_STOP 1
@@ -87,8 +91,8 @@ struct __attribute__((packed)) sky_header {
 };
 _Static_assert(sizeof(struct sky_header) == 20, "Wire-Format");
 
-// Ringpuffer: 1 Sekunde bei 48 kHz, 24 Bit Stereo. Zweierpotenz ist für spa_ringbuffer Pflicht.
-#define RING_BYTES (1u << 19)
+// Ringpuffer: 262144 Float-Stereo-Frames = 2,7 s bei 96 kHz (Hi-Res). Zweierpotenz ist für spa_ringbuffer Pflicht.
+#define RING_BYTES (1u << 21)
 #define RING_MASK (RING_BYTES - 1)
 #define RING_FRAME_BYTES 8u  // Float-Stereo
 #define WAKE_TIMEOUT_NS 5000000L // Rückfall, falls kein Signal kommt; auch damit das Beenden bemerkt wird
@@ -97,7 +101,7 @@ _Static_assert(sizeof(struct sky_header) == 20, "Wire-Format");
 // Router des Nutzers aber: Ping 99 % 209 ms statt 14 ms und Paketverluste, weil Voice-Pakete einzeln statt
 // gebündelt gefunkt werden. Darum bewusst 0.
 #define TOS_AUDIO 0x00
-#define STALE_RING_FRAMES 9600 // mehr als 200 ms Rückstand: Alte Daten verwerfen statt Latenz aufzubauen
+#define STALE_RING_MS 200     // mehr als 200 ms Rückstand: Alte Daten verwerfen statt Latenz aufzubauen
 
 struct app {
   struct pw_main_loop *loop;
@@ -119,9 +123,12 @@ struct app {
   // Verschlüsselung. Nonce = 8 Byte Zufall je Schlüssel/Start + 4 Byte Paketzähler: wiederholt sich nie.
   bool encrypt;
   uint8_t key[32];
+  uint8_t chacha_key[32];      // für SKYX (anderer Salt als key)
+  bool use_chacha;             // true: SKYX statt SKYE
   uint64_t nonce_session;
   uint32_t nonce_counter;
   EVP_CIPHER_CTX *cipher;
+  EVP_CIPHER_CTX *cipher_chacha;
   struct sockaddr_in target;
   bool has_target;
   uint16_t port;
@@ -205,7 +212,14 @@ static bool set_key_locked(struct app *app, const char *passphrase) {
   if (passphrase == NULL || passphrase[0] == 0 || strcmp(passphrase, "-") == 0) {
     app->encrypt = false;
     OPENSSL_cleanse(app->key, sizeof(app->key));
+    OPENSSL_cleanse(app->chacha_key, sizeof(app->chacha_key));
     return true;
+  }
+  if (PKCS5_PBKDF2_HMAC(passphrase, (int)strlen(passphrase), (const unsigned char *)SKY_CHACHA_KEY_SALT,
+                        (int)strlen(SKY_CHACHA_KEY_SALT), SKY_KEY_ITERATIONS, EVP_sha256(), sizeof(app->chacha_key),
+                        app->chacha_key) != 1) {
+    fprintf(stderr, "skyaudio-send: Schlüssel konnte nicht abgeleitet werden\n");
+    return false;
   }
   if (PKCS5_PBKDF2_HMAC(passphrase, (int)strlen(passphrase), (const unsigned char *)SKY_KEY_SALT,
                         (int)strlen(SKY_KEY_SALT), SKY_KEY_ITERATIONS, EVP_sha256(), sizeof(app->key), app->key) != 1) {
@@ -222,7 +236,7 @@ static bool set_key_locked(struct app *app, const char *passphrase) {
 static size_t seal_locked(struct app *app, const uint8_t *packet, size_t payload_bytes, uint8_t *out) {
   const size_t header_bytes = sizeof(struct sky_header);
   memcpy(out, packet, header_bytes);
-  const uint32_t magic = SKY_MAGIC_ENCRYPTED;
+  const uint32_t magic = app->use_chacha ? SKY_MAGIC_ENCRYPTED_CHACHA : SKY_MAGIC_ENCRYPTED;
   memcpy(out, &magic, sizeof(magic));  // Kennung gehört zum geprüften Header
 
   if (app->nonce_counter == UINT32_MAX) new_nonce_session(app);  // nach 132 Tagen Dauerbetrieb
@@ -234,12 +248,14 @@ static size_t seal_locked(struct app *app, const uint8_t *packet, size_t payload
   uint8_t *cipher_out = nonce + SKY_NONCE_BYTES;
   int length = 0;
   int final_length = 0;
-  if (EVP_EncryptInit_ex(app->cipher, NULL, NULL, app->key, nonce) != 1 ||
-      EVP_EncryptUpdate(app->cipher, NULL, &length, out, (int)header_bytes) != 1 ||
+  EVP_CIPHER_CTX *ctx = app->use_chacha ? app->cipher_chacha : app->cipher;
+  const uint8_t *key = app->use_chacha ? app->chacha_key : app->key;
+  if (EVP_EncryptInit_ex(ctx, NULL, NULL, key, nonce) != 1 ||
+      EVP_EncryptUpdate(ctx, NULL, &length, out, (int)header_bytes) != 1 ||
       (payload_bytes > 0 &&
-       EVP_EncryptUpdate(app->cipher, cipher_out, &length, packet + header_bytes, (int)payload_bytes) != 1) ||
-      EVP_EncryptFinal_ex(app->cipher, cipher_out + payload_bytes, &final_length) != 1 ||
-      EVP_CIPHER_CTX_ctrl(app->cipher, EVP_CTRL_GCM_GET_TAG, SKY_TAG_BYTES, cipher_out + payload_bytes) != 1) {
+       EVP_EncryptUpdate(ctx, cipher_out, &length, packet + header_bytes, (int)payload_bytes) != 1) ||
+      EVP_EncryptFinal_ex(ctx, cipher_out + payload_bytes, &final_length) != 1 ||
+      EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, SKY_TAG_BYTES, cipher_out + payload_bytes) != 1) {
     return 0;
   }
   return header_bytes + SKY_NONCE_BYTES + payload_bytes + SKY_TAG_BYTES;
@@ -369,8 +385,9 @@ static void *sender_thread(void *userdata) {
       // zusätzliche Wartezeit bei schwachem Funk nur ein Quantum (2,7 ms) beträgt.
       const uint32_t bits = current_bits(app);
       const uint32_t wire_frame_bytes = bits / 8 * SKY_CHANNELS;
-      // Größtes Vielfaches von 64 Frames, das ins Paket passt: 256 bei 16, 192 bei 24, 128 bei 32 Bit.
-      const uint32_t max_frames = SKY_MAX_PAYLOAD / wire_frame_bytes / 64 * 64;
+      // Größtes Vielfaches von 32 Frames, das ins Paket passt: 352 bei 16, 224 bei 24, 160 bei 32 Bit.
+      // (Vorher 64er-Schritte: 192 bei 24 Bit. Größere Pakete entlasten den Empfänger, wichtig bei Hi-Res.)
+      const uint32_t max_frames = SKY_MAX_PAYLOAD / wire_frame_bytes / 32 * 32;
       uint32_t frames = SKY_FRAMES_PER_PACKET * atomic_load(&app->pack_multiplier);
       if (frames > max_frames) frames = max_frames;
       const uint32_t payload_bytes = frames * frame_bytes;  // so viel wird aus dem Ring gelesen
@@ -378,7 +395,7 @@ static void *sender_thread(void *userdata) {
       int32_t available = spa_ringbuffer_get_read_index(&app->ring, &read_index);
 
       // Ist der Rückstand groß, ist etwas schiefgelaufen. Aufholen hilft nicht: Der Ton käme zu spät.
-      if (available > (int32_t)(STALE_RING_FRAMES * frame_bytes)) {
+      if (available > (int32_t)(app->rate / 1000 * STALE_RING_MS * frame_bytes)) {
         const uint32_t drop = (available - payload_bytes) / frame_bytes * frame_bytes;
         read_index += drop;
         frame_index += drop / frame_bytes;
@@ -533,6 +550,13 @@ static void *stdin_thread(void *userdata) {
       set_key_locked(app, line + 4);
       pthread_mutex_unlock(&app->target_lock);
       OPENSSL_cleanse(line, sizeof(line));  // Passwort nicht im Speicher liegen lassen
+    } else if (strncmp(line, "cipher ", 7) == 0) {
+      // "cipher chacha20" (SKYX) oder "cipher aes-gcm" (SKYE). Neue Nonce-Sitzung, damit der Empfänger sauber zählt.
+      pthread_mutex_lock(&app->target_lock);
+      app->use_chacha = strcmp(line + 7, "chacha20") == 0;
+      if (app->encrypt) new_nonce_session(app);
+      pthread_mutex_unlock(&app->target_lock);
+      fprintf(stderr, "skyaudio-send: Verschlüsselung %s\n", app->use_chacha ? "ChaCha20-Poly1305" : "AES-256-GCM");
     } else if (strcmp(line, "quit") == 0) {
       break;
     }
@@ -549,7 +573,7 @@ static void on_signal(void *userdata, int signal_number) {
 }
 
 static void usage(void) {
-  fprintf(stderr, "Aufruf: skyaudio-send [--host IP] [--port N] [--rate 44100|48000] [--bits 16|24|32 (Obergrenze)] "
+  fprintf(stderr, "Aufruf: skyaudio-send [--host IP] [--port N] [--rate 44100|48000|88200|96000] [--bits 16|24|32 (Obergrenze)] "
                   "[--name NODE] [--description TEXT]\n");
 }
 
@@ -605,7 +629,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--description") && has_value) description = argv[++i];
     else { usage(); return 2; }
   }
-  if ((app.rate != 44100 && app.rate != 48000) || (bits != 16 && bits != 24 && bits != 32)) {
+  // Hi-Res bis 96 kHz: mehr schafft der ESP32-S3 neben Funk und Klangberechnung nicht (gemessen)
+  const bool rate_ok = app.rate == 44100 || app.rate == 48000 || app.rate == 88200 || app.rate == 96000;
+  if (!rate_ok || (bits != 16 && bits != 24 && bits != 32)) {
     usage();
     return 2;
   }
@@ -640,11 +666,17 @@ int main(int argc, char **argv) {
     fprintf(stderr, "skyaudio-send: AES-GCM nicht verfügbar\n");
     return 1;
   }
+  app.cipher_chacha = EVP_CIPHER_CTX_new();
+  if (app.cipher_chacha == NULL || EVP_EncryptInit_ex(app.cipher_chacha, EVP_chacha20_poly1305(), NULL, NULL, NULL) != 1 ||
+      EVP_CIPHER_CTX_ctrl(app.cipher_chacha, EVP_CTRL_AEAD_SET_IVLEN, SKY_NONCE_BYTES, NULL) != 1) {
+    fprintf(stderr, "skyaudio-send: ChaCha20-Poly1305 nicht verfügbar\n");
+    return 1;
+  }
   const char *env_key = getenv("SKYAUDIO_KEY");
   if (env_key != NULL && !set_key_locked(&app, env_key)) return 2;
   if (host != NULL && !set_target(&app, host)) return 2;
 
-  app.history = calloc(HISTORY_PACKETS, sizeof(*app.history));  // ~760 KB
+  app.history = calloc(HISTORY_PACKETS, sizeof(*app.history));  // ~1,5 MB
   app.ring_data = calloc(RING_BYTES, 1);
   if (app.ring_data == NULL) return 1;
   spa_ringbuffer_init(&app.ring);

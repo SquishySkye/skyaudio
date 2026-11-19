@@ -22,8 +22,13 @@ AudioCrypto::~AudioCrypto() { gcm_.clear(); }
 void AudioCrypto::setPassphrase(const String& passphrase) {
   uint8_t key[kKeyBytes] = {};
   uint8_t roomKey[kKeyBytes] = {};
+  uint8_t chachaKey[kKeyBytes] = {};
   const bool wanted = !passphrase.isEmpty();
   if (wanted) {
+    // Schlüssel für SKYX (ChaCha20-Poly1305) mit eigenem Salt
+    mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, reinterpret_cast<const unsigned char*>(passphrase.c_str()),
+                                  passphrase.length(), reinterpret_cast<const unsigned char*>(kChaChaKeySalt),
+                                  sizeof(kChaChaKeySalt) - 1, kKeyIterations, kKeyBytes, chachaKey);
     // Raum-Schlüssel mit eigenem Salt (siehe kRoomKeySalt)
     mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, reinterpret_cast<const unsigned char*>(passphrase.c_str()),
                                   passphrase.length(), reinterpret_cast<const unsigned char*>(kRoomKeySalt),
@@ -44,7 +49,9 @@ void AudioCrypto::setPassphrase(const String& passphrase) {
   enabled_ = wanted;
   for (ReplayWindow& window : windows_) window.valid = false;
   std::memcpy(roomKey_, roomKey, sizeof(roomKey_));
+  std::memcpy(chachaKey_, chachaKey, sizeof(chachaKey_));
   xSemaphoreGive(mutex_);
+  mbedtls_platform_zeroize(chachaKey, sizeof(chachaKey));
   mbedtls_platform_zeroize(key, sizeof(key));  // Schlüssel nicht im Stack liegen lassen
   mbedtls_platform_zeroize(roomKey, sizeof(roomKey));
 }
@@ -152,9 +159,22 @@ AudioCrypto::Result AudioCrypto::open(const uint8_t* packet, size_t length, uint
   const uint8_t* cipher = nonce + kNonceBytes;
   const uint8_t* tag = cipher + cipherLength;
 
+  uint32_t magic;
+  std::memcpy(&magic, packet, sizeof(magic));
+  bool authentic;
   xSemaphoreTake(mutex_, portMAX_DELAY);
-  const bool authentic = enabled_ &&
-            gcm_.open(nonce, packet, kHeader, cipher, cipherLength, tag, out + kHeader);
+  if (magic == kMagicEncryptedChaCha) {
+    // ChaCha rechnet ohne Sperre (reine Software, Schlüssel als Kopie): Der Webserver-Task wartet so nie lange
+    uint8_t key[kKeyBytes];
+    const bool enabled = enabled_;
+    std::memcpy(key, chachaKey_, sizeof(key));
+    xSemaphoreGive(mutex_);
+    authentic = enabled && chachaPolyOpen(key, nonce, packet, kHeader, cipher, cipherLength, tag, out + kHeader);
+    mbedtls_platform_zeroize(key, sizeof(key));
+    xSemaphoreTake(mutex_, portMAX_DELAY);
+  } else {
+    authentic = enabled_ && gcm_.open(nonce, packet, kHeader, cipher, cipherLength, tag, out + kHeader);
+  }
   bool fresh = false;
   if (authentic) {
     // Erst nach bestandener Prüfung: Sonst könnte ein gefälschtes Paket das Fenster verschieben.

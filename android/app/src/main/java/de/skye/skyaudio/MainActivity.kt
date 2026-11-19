@@ -124,6 +124,10 @@ class MainActivity : ComponentActivity() {
                     }
                     devices.clear()
                     devices.addAll(found)
+                    // Merken, welche Empfänger ChaCha20 können: Der Dienst startet auch ohne Suche (AutoOffer)
+                    val chachaHosts = (preferences.getStringSet("chachaHosts", emptySet()) ?: emptySet()).toMutableSet()
+                    found.forEach { if (it.chacha) chachaHosts.add(it.address) else chachaHosts.remove(it.address) }
+                    preferences.edit().putStringSet("chachaHosts", chachaHosts).apply()
                     if (host.isBlank() && found.size == 1) selectHost(found[0].address)
                     searching = false
                 }

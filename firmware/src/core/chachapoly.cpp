@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "hot_path.h"  // im IRAM: Entschlüsseln läuft für jedes Paket auf Kern 0, neben dem WLAN-Treiber
+
 namespace skyaudio {
 
 namespace {
@@ -27,7 +29,8 @@ inline uint32_t rotl(uint32_t v, int n) { return (v << n) | (v >> (32 - n)); }
   c += d; b ^= c; b = rotl(b, 7);
 
 // Ein ChaCha20-Block (64 Byte Schlüsselstrom) für Zähler counter (RFC 8439, 2.3).
-void chachaBlock(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], uint8_t out[64]) {
+// Liefert den Block als 16 Wörter (zum wortweisen XOR) statt als Bytes.
+SKYAUDIO_HOT void chachaBlockWords(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], uint32_t out[16]) {
   uint32_t state[16] = {0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};  // "expand 32-byte k"
   for (int i = 0; i < 8; ++i) state[4 + i] = load32(key + 4 * i);
   state[12] = counter;
@@ -40,17 +43,37 @@ void chachaBlock(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12
     SKY_QUARTER(x[0], x[5], x[10], x[15]) SKY_QUARTER(x[1], x[6], x[11], x[12])
     SKY_QUARTER(x[2], x[7], x[8], x[13]) SKY_QUARTER(x[3], x[4], x[9], x[14])
   }
-  for (int i = 0; i < 16; ++i) store32(out + 4 * i, x[i] + state[i]);
+  for (int i = 0; i < 16; ++i) out[i] = x[i] + state[i];
+}
+
+void chachaBlock(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], uint8_t out[64]) {
+  uint32_t words[16];
+  chachaBlockWords(key, counter, nonce, words);
+  for (int i = 0; i < 16; ++i) store32(out + 4 * i, words[i]);
 }
 
 // out = in XOR Schlüsselstrom ab Zähler 1 (Zähler 0 liefert den Poly1305-Schlüssel).
-void chachaXor(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* in, size_t length, uint8_t* out) {
-  uint8_t stream[64];
+SKYAUDIO_HOT void chachaXor(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* in, size_t length,
+                            uint8_t* out) {
+  uint32_t stream[16];
   uint32_t counter = 1;
-  for (size_t done = 0; done < length; done += 64, ++counter) {
-    chachaBlock(key, counter, nonce, stream);
+  size_t done = 0;
+  // Liegen Ein- und Ausgabe auf 4-Byte-Grenzen (bei unseren Paketen immer: Ton beginnt bei Byte 32 bzw. 20),
+  // wortweise XOR. Der Xtensa-Kern kann keine ungeraden Wortzugriffe; dann bleibt es byteweise.
+  if (((reinterpret_cast<uintptr_t>(in) | reinterpret_cast<uintptr_t>(out)) & 3) == 0) {
+    const auto* inWords = reinterpret_cast<const uint32_t*>(in);
+    auto* outWords = reinterpret_cast<uint32_t*>(out);
+    for (; done + 64 <= length; done += 64, ++counter, inWords += 16, outWords += 16) {
+      chachaBlockWords(key, counter, nonce, stream);  // Schlüsselstrom little-endian, wie ESP und PC
+      for (int i = 0; i < 16; ++i) outWords[i] = inWords[i] ^ stream[i];
+    }
+  }
+  for (; done < length; done += 64, ++counter) {
+    uint8_t bytes[64];
+    chachaBlockWords(key, counter, nonce, stream);
+    for (int i = 0; i < 16; ++i) store32(bytes + 4 * i, stream[i]);
     const size_t chunk = length - done < 64 ? length - done : 64;
-    for (size_t i = 0; i < chunk; ++i) out[done + i] = in[done + i] ^ stream[i];
+    for (size_t i = 0; i < chunk; ++i) out[done + i] = in[done + i] ^ bytes[i];
   }
 }
 
@@ -67,7 +90,7 @@ class Poly1305 {
   }
 
   // Nimmt Daten auf; mit pad16 = true wird auf volle 16 Byte mit Nullen aufgefüllt (AEAD-Aufbau, RFC 8439 2.8).
-  void update(const uint8_t* data, size_t length, bool pad16) {
+  SKYAUDIO_HOT void update(const uint8_t* data, size_t length, bool pad16) {
     while (length >= 16) {
       block(data, false);
       data += 16;
@@ -116,7 +139,7 @@ class Poly1305 {
   }
 
  private:
-  void block(const uint8_t* m, bool final) {
+  SKYAUDIO_HOT void block(const uint8_t* m, bool final) {
     const uint32_t hibit = final ? 0 : (1u << 24);  // 2^128 für volle Blöcke
     const uint32_t r0 = r_[0], r1 = r_[1], r2 = r_[2], r3 = r_[3], r4 = r_[4];
     const uint32_t s1 = r1 * 5, s2 = r2 * 5, s3 = r3 * 5, s4 = r4 * 5;

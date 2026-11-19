@@ -133,7 +133,9 @@ class StreamService : Service() {
         // Audio-Passwort aus den App-Einstellungen; leer = unverschlüsselt wie bisher.
         val preferences = getSharedPreferences("skyaudio", Context.MODE_PRIVATE)
         val audioKey = preferences.getString("audioKey", "") ?: ""
-        val newPump = PacketPump(socket, sealer = if (audioKey.isEmpty()) null else PacketSealer(audioKey),
+        // ChaCha20 (SKYX), wenn die letzte Suche es für diesen Empfänger gemeldet hat: entlastet den ESP
+        val chacha = host in (preferences.getStringSet("chachaHosts", emptySet()) ?: emptySet()) && PacketSealer.chachaSupported()
+        val newPump = PacketPump(socket, sealer = if (audioKey.isEmpty()) null else PacketSealer(audioKey, chacha = chacha),
             deviceId = deviceId(preferences), deviceName = deviceName())
         newPump.target = InetSocketAddress(host, port)
         // Wie beim Abziehen von Kopfhörern: Reißt die Verbindung ab, hält die gerade spielende App an.

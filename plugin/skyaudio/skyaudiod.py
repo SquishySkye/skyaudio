@@ -187,8 +187,10 @@ class Service:
         self.scan_requested = threading.Event()
         self.state_changed = threading.Event()
         # audio_key: Passwort für die Ton-Verschlüsselung, muss zum Empfänger passen (leer = offen).
+        # hires: Senke mit 96 kHz statt 48 kHz (Hi-Res, verlustfrei bis 24 Bit). Nur sinnvoll mit Empfängern,
+        # die 96 kHz melden ("maxRate" in der Suche); sonst schickt der Dienst trotzdem 48 kHz.
         self.config = {"enabled": False, "host": "", "bits": 16, "rate": 48000, "previous_sink": "", "audio_key": "",
-                       "pause_on_loss": True}
+                       "pause_on_loss": True, "hires": False}
         self.load_config()
 
         self.found: list[dict] = []
@@ -199,6 +201,8 @@ class Service:
 
         self.sender: subprocess.Popen | None = None
         self.sender_target = ""
+        self.sender_cipher = ""             # zuletzt an den Sender gemeldetes Verfahren (aes-gcm / chacha20)
+        self.sender_rate = 0                # Abtastrate der laufenden Senke
         self.we_own_default = False         # Wir haben auf SkyAudio umgestellt und merken uns, was vorher war
 
     # --- Einstellungen ---
@@ -228,11 +232,13 @@ class Service:
         self.sender = subprocess.Popen(
             # Immer 32 Bit als Obergrenze: Wie viel tatsächlich geht, sagt der Empfänger (Funk und Einstellung
             # "Höchstens" in seiner Weboberfläche). Der alte Wert "bits" aus der Konfiguration gilt nicht mehr.
-            [SENDER_PATH, "--port", str(UDP_PORT), "--rate", str(self.config["rate"]), "--bits", "32"],
+            [SENDER_PATH, "--port", str(UDP_PORT), "--rate", str(self.wanted_rate()), "--bits", "32"],
             # stdout liefert die Meldungen des Verbindungswächters ("link down" / "link up").
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
         self.sender_target = ""
+        self.sender_cipher = ""
+        self.sender_rate = self.wanted_rate()
         self.problem = ""
         self.send_key_to_sender()
         threading.Thread(target=self.read_sender_events, args=(self.sender,), daemon=True).start()
@@ -273,6 +279,35 @@ class Service:
         try:
             self.sender.stdin.write(f"key {self.config.get('audio_key') or '-'}\n")
             self.sender.stdin.flush()
+        except OSError:
+            pass
+
+    def device_info(self, host: str) -> dict:
+        """Antwort des Empfängers auf die Suche (Fähigkeiten wie "ciphers", "maxRate"), leer wenn unbekannt."""
+        for found in self.found:
+            if found.get("ip") == host:
+                return found
+        return {}
+
+    def wanted_rate(self) -> int:
+        """96 kHz bei Hi-Res, wenn der Empfänger es kann (oder noch unbekannt ist), sonst 48 kHz."""
+        if not self.config.get("hires"):
+            return 48000
+        max_rate = self.device_info(self.config.get("host", "")).get("maxRate")
+        return 96000 if max_rate is None or int(max_rate) >= 96000 else 48000
+
+    def update_sender_cipher(self, host: str) -> None:
+        """ChaCha20 (SKYX), wenn der Empfänger es meldet: auf dem ESP ~3× schneller zu entschlüsseln als AES-GCM,
+        nötig für Hi-Res. Ältere Firmware bekommt weiter AES-GCM."""
+        if self.sender is None or self.sender.poll() is not None:
+            return
+        wanted = "chacha20" if "chacha20" in (self.device_info(host).get("ciphers") or []) else "aes-gcm"
+        if wanted == self.sender_cipher:
+            return
+        try:
+            self.sender.stdin.write(f"cipher {wanted}\n")
+            self.sender.stdin.flush()
+            self.sender_cipher = wanted
         except OSError:
             pass
 
@@ -321,6 +356,18 @@ class Service:
         if previous and default_sink() == SINK_NAME:
             set_default_sink(previous)
 
+    def restart_sender_keeping_output(self) -> None:
+        """Neue Abtastrate heißt neue Senke. War SkyAudio der Systemausgang, ist es danach wieder einer."""
+        was_default = default_sink() == SINK_NAME
+        self.stop_sender()
+        self.ensure_sender()
+        if not was_default:
+            return
+        for _ in range(30):  # bis PipeWire die neue Senke kennt (meist < 1 s)
+            if set_default_sink(SINK_NAME):
+                return
+            time.sleep(0.1)
+
     # --- Zustand ---
     def apply_state(self) -> None:
         """Bringt Senke und Standard-Ausgang in Einklang mit Schalter und Erreichbarkeit."""
@@ -334,7 +381,10 @@ class Service:
                 self.stop_sender()
                 return
 
+            if self.sender is not None and self.sender_rate != self.wanted_rate():
+                self.restart_sender_keeping_output()
             self.ensure_sender()
+            self.update_sender_cipher(host)  # vor dem Ziel: das erste Paket geht schon mit dem richtigen Verfahren
             self.set_sender_target(host if reachable else "")
             if reachable:
                 self.take_default_sink()
@@ -390,6 +440,9 @@ class Service:
                 "problem": self.problem or self.key_problem(),
                 "keySet": bool(self.config.get("audio_key")),
                 "pauseOnLoss": bool(self.config.get("pause_on_loss", True)),
+                "hires": bool(self.config.get("hires", False)),
+                "senderRate": self.sender_rate,
+                "cipher": self.sender_cipher,
             }
 
     # --- Schleifen ---
@@ -497,6 +550,13 @@ class Service:
         if name == "pause-on-loss":
             with self.lock:
                 self.config["pause_on_loss"] = bool(args) and args[0] == "1"
+                self.save_config()
+            self.state_changed.set()
+            return {"ok": True}
+        if name == "hires":
+            # Wirkt beim nächsten Durchlauf von apply_state: Senke wird mit der neuen Rate neu angelegt.
+            with self.lock:
+                self.config["hires"] = bool(args) and args[0] == "1"
                 self.save_config()
             self.state_changed.set()
             return {"ok": True}

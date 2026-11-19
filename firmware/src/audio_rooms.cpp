@@ -5,6 +5,8 @@
 // und beantwortet deren Uhrabgleich (SKYT) sofort im Netzwerk-Task.
 // Folger: folgt dem, der ihn einlädt; fragt viermal je Sekunde die Uhrzeit ab; ohne Einladung seit 5 s wieder solo.
 #include "audio_engine.h"
+#include "core/aes_gcm.h"
+#include "core/chachapoly.h"
 
 #include <WiFi.h>
 #include <esp_timer.h>
@@ -335,6 +337,66 @@ void AudioEngine::roomTask() {
 void AudioEngine::roomStatusJson(JsonObject root) {
   const AudioCore::RoomMode mode = core_.roomMode();
   root["available"] = core_.roomsAvailable();
+#ifdef SKYAUDIO_TASK_STATS
+  // Nur in Messfassungen (Build-Schalter -DSKYAUDIO_TASK_STATS): Rechenzeit je Task seit der letzten Abfrage.
+  // Damit wurde geprüft, welche Abtastrate die Kerne noch schaffen (Hi-Res) und wer Kern 0 auslastet (Räume).
+  {
+    static uint32_t lastTotal = 0;
+    static struct { char name[16]; uint32_t runtime; } last[24];
+    static int lastCount = 0;
+    TaskStatus_t tasks[24];
+    uint32_t total = 0;
+    const UBaseType_t count = uxTaskGetSystemState(tasks, 24, &total);
+    const uint32_t elapsed = total - lastTotal;
+    JsonArray cpu = root["taskCpu"].to<JsonArray>();
+    for (UBaseType_t i = 0; i < count && elapsed > 0; ++i) {
+      uint32_t before = 0;
+      for (int j = 0; j < lastCount; ++j) {
+        if (strncmp(last[j].name, tasks[i].pcTaskName, sizeof(last[j].name)) == 0) before = last[j].runtime;
+      }
+      const float percent = static_cast<float>(tasks[i].ulRunTimeCounter - before) * 100.f / static_cast<float>(elapsed);
+      if (percent >= 1.f) {
+        JsonObject entry = cpu.add<JsonObject>();
+        entry["task"] = tasks[i].pcTaskName;
+        entry["core"] = tasks[i].xCoreID > 1 ? -1 : static_cast<int>(tasks[i].xCoreID);
+        entry["pct"] = static_cast<int>(percent);
+      }
+    }
+    lastCount = 0;
+    for (UBaseType_t i = 0; i < count && lastCount < 24; ++i, ++lastCount) {
+      strncpy(last[lastCount].name, tasks[i].pcTaskName, sizeof(last[lastCount].name) - 1);
+      last[lastCount].name[15] = 0;
+      last[lastCount].runtime = tasks[i].ulRunTimeCounter;
+    }
+    lastTotal = total;
+    extern std::atomic<uint32_t> gNetPackets, gNetOpenUs, gNetCoreUs, gNetAfterUs;
+    {
+      // Kleiner Leistungstest: 1 KB verschlüsseln, bester von 20 Läufen (Unterbrechungen fallen so heraus)
+      static uint8_t data[1024], out[1024], key[32] = {1}, nonce[12] = {2}, tag[16];
+      AesGcm gcm;
+      gcm.setKey(key);
+      int64_t bestGcm = INT64_MAX, bestChacha = INT64_MAX;
+      for (int run = 0; run < 20; ++run) {
+        int64_t t = esp_timer_get_time();
+        gcm.seal(nonce, data, 20, data, sizeof(data), out, tag);
+        bestGcm = std::min(bestGcm, esp_timer_get_time() - t);
+        t = esp_timer_get_time();
+        chachaPolySeal(key, nonce, data, 20, data, sizeof(data), out, tag);
+        bestChacha = std::min(bestChacha, esp_timer_get_time() - t);
+      }
+      JsonObject bench = root["bench"].to<JsonObject>();
+      bench["cpuMhz"] = getCpuFrequencyMhz();
+      bench["gcm1kUs"] = bestGcm;
+      bench["chacha1kUs"] = bestChacha;
+    }
+    const uint32_t packets = gNetPackets.exchange(0);
+    JsonObject net = root["netUs"].to<JsonObject>();  // mittlere µs je verschlüsseltem Paket
+    net["packets"] = packets;
+    net["open"] = packets ? gNetOpenUs.exchange(0) / packets : 0;
+    net["core"] = packets ? gNetCoreUs.exchange(0) / packets : 0;
+    net["after"] = packets ? gNetAfterUs.exchange(0) / packets : 0;
+  }
+#endif
   root["mode"] = mode == AudioCore::RoomMode::Leader ? "leader" : (mode == AudioCore::RoomMode::Follower ? "follower" : "solo");
   if (roomMutex_ == nullptr) return;
   RoomGuard guard(roomMutex_);

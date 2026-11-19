@@ -31,12 +31,36 @@ public class CoreTests
         Assert.Equal("76fc6ece0f4e1768cddf8853bb2d551b", Convert.ToHexString(tag).ToLowerInvariant());
     }
 
+    // SKYX: Paket wie es der ESP bekommt (Header = AAD mit Kennung SKYX, Nonce, Chiffrat, Prüfsumme) und mit
+    // dem Standardverfahren wieder zu öffnen. Der Schlüssel kommt aus dem eigenen Salt, nicht aus dem AES-Salt.
+    [Fact]
+    public void ChaChaPacketOpensWithStandardChaCha20Poly1305()
+    {
+        if (!ChaChaSealer.IsSupported) return;  // ältere Windows-Versionen: die App nimmt dann AES-GCM
+        var packet = new byte[20 + 64];
+        BitConverter.TryWriteBytes(packet.AsSpan(0, 4), 0x41594B53u); // "SKYA"
+        for (int i = 20; i < packet.Length; i++) packet[i] = (byte)i;
+        var output = new byte[packet.Length + 28];
+        int length;
+        using (var sealer = new ChaChaSealer("geheimes-passwort")) length = sealer.Seal(packet, packet.Length, output);
+        Assert.Equal(packet.Length + 28, length);
+        Assert.Equal(0x58594B53u, BitConverter.ToUInt32(output, 0));
+        Assert.NotEqual(AesGcmSealer.DeriveKey("geheimes-passwort"), ChaChaSealer.DeriveKey("geheimes-passwort"));
+
+        var plain = new byte[64];
+        using var cipher = new System.Security.Cryptography.ChaCha20Poly1305(ChaChaSealer.DeriveKey("geheimes-passwort"));
+        cipher.Decrypt(output.AsSpan(20, 12), output.AsSpan(32, 64), output.AsSpan(96, 16), plain, output.AsSpan(0, 20));
+        Assert.Equal(packet.AsSpan(20).ToArray(), plain);
+    }
+
     // Typische Formate von Windows-Audiogeräten: Rate, Pegel und Länge nach der Umwandlung.
     [Theory]
     [InlineData(48000, 32, true, 2, 48000)]
     [InlineData(44100, 32, true, 2, 44100)]
-    [InlineData(96000, 32, true, 2, 48000)]
-    [InlineData(88200, 24, false, 2, 44100)]
+    [InlineData(96000, 32, true, 2, 96000)]   // Hi-Res: unverändert
+    [InlineData(88200, 24, false, 2, 88200)]
+    [InlineData(192000, 32, true, 2, 96000)]  // darüber: auf 96 kHz herunter
+    [InlineData(176400, 24, false, 2, 88200)]
     [InlineData(48000, 16, false, 2, 48000)]
     [InlineData(48000, 32, true, 6, 48000)]
     public void ConverterKeepsLevelAndLength(int rate, int bits, bool isFloat, int channels, int expectedRate)

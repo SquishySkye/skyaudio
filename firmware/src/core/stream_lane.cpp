@@ -26,7 +26,9 @@ void StreamLane::init(StereoFrame* ringStorage, uint32_t ringCapacity) {
 
 uint32_t StreamLane::maxLatencyMs() const {
   // Etwas Abstand zum Ringende, weil Sender paketweise und in Bursts liefern.
-  return static_cast<uint32_t>(static_cast<uint64_t>(buffer_.capacity()) * 700 / 48000);
+  // Ring in Frames: Bei 96 kHz reicht er nur halb so lange wie bei 48 kHz
+  const uint64_t rate = std::max<uint32_t>(sourceRate(), 44100);
+  return static_cast<uint32_t>(static_cast<uint64_t>(buffer_.capacity()) * 700 / rate);
 }
 
 uint32_t StreamLane::autoCeilingMs() const {

@@ -117,6 +117,21 @@ local function streamCard(device)
       render()
     end }),
   }))
+  -- Hi-Res: Senke mit 96 kHz, bis 24 Bit verlustfrei. Die Bittiefe bestimmt der Empfänger (Priorität "Qualität"
+  -- in seiner Weboberfläche gibt 24 Bit auch bei mittlerem Funk).
+  table.insert(rows, ui.row({ gap = 8, align = "center" }, {
+    ui.column({ flexGrow = 1, gap = 0 }, {
+      ui.label({ text = "Hi-Res (96 kHz)" }),
+      hint(snapshot.hires == true and string.format("Senke läuft mit %d kHz", math.floor((snapshot.senderRate or 96000) / 1000))
+           or "Standard: 48 kHz"),
+    }),
+    ui.toggle({ checked = snapshot.hires == true, onChange = function(value)
+      local on = value == true or value == "true"
+      snapshot.hires = on
+      run({ "hires", on and "1" or "0" })
+      render()
+    end }),
+  }))
   return card("Stream", rows, "activity")
 end
 

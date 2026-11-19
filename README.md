@@ -15,7 +15,7 @@ Android (Playback Capture, Material 3)      ─┘                 ▲
 
 ## Was drin ist
 
-**Empfänger:** 16/24 Bit, 44,1/48 kHz, unkomprimiertes PCM (etwa 1,5 Mbit/s). Jitter-Puffer, der sich automatisch ans Netz
+**Empfänger:** 16/24/32 Bit, 44,1/48 kHz und Hi-Res 88,2/96 kHz, unkomprimiertes PCM (1,5 Mbit/s bei 48 kHz/16 Bit, 4,6 Mbit/s bei 96 kHz/24 Bit). Jitter-Puffer, der sich automatisch ans Netz
 anpasst (6–120 ms, Start bei 20 ms) oder fest eingestellt wird (5–500 ms). Taktausgleich per Sinc-Resampler, Verdeckung von Paketverlusten, Ausblenden statt Knacken.
 
 **Weboberfläche** (`http://skyaudio.local`, im Hotspot `http://192.168.4.1`): 10-Band-EQ mit Kurve und Voreinstellungen,

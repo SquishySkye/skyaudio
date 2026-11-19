@@ -25,6 +25,10 @@ constexpr uint32_t kMagicReply = 0x52594B53;  // "SKYR"
 //   [verschlüsselte PCM-Daten][16 Byte GCM-Prüfsumme]
 // Der Empfänger prüft, entschlüsselt und reicht danach ein gewöhnliches SKYA-Paket an den Audiokern weiter.
 constexpr uint32_t kMagicEncrypted = 0x45594B53;  // "SKYE"
+// Wie SKYE (gleicher Aufbau: Kopf, Nonce 12, Chiffrat, Prüfsumme 16), aber ChaCha20-Poly1305 statt AES-256-GCM.
+// Auf dem ESP32-S3 in Software rund 3× schneller (1 KB: 304 statt 888 µs), erst damit reicht Kern 0 für Hi-Res
+// (96 kHz/24 Bit). Der Empfänger nimmt beide an; Sender nehmen SKYX, wenn die Suche "chacha20" meldet.
+constexpr uint32_t kMagicEncryptedChaCha = 0x58594B53;  // "SKYX"
 
 // Rückmeldung Gerät → Sender, etwa einmal je Sekunde an den aktiven Sender (an dessen Absenderadresse):
 //   [SKYF][u8 Version][u8 Paketfaktor 1|2][u8 Funkstufe 0..2][u8 höchste Bittiefe 16|24|32][u32 senderId]
@@ -67,6 +71,8 @@ constexpr size_t kCryptoOverhead = kNonceBytes + kTagBytes;
 // Schlüssel = PBKDF2-HMAC-SHA256(Passwort, kKeySalt, kKeyIterations, 32 Byte). Fester Salt, damit dasselbe
 // Passwort auf mehreren Empfängern gilt. Die Iterationen bremsen nur das Durchprobieren von Passwörtern.
 constexpr char kKeySalt[] = "SkyAudio-Schluessel-v1";
+// Eigener Schlüssel für SKYX (gleiches Passwort, anderer Salt): AES und ChaCha teilen nie einen Schlüssel.
+constexpr char kChaChaKeySalt[] = "SkyAudio-ChaCha-v1";
 constexpr uint32_t kKeyIterations = 10000;
 constexpr size_t kKeyBytes = 32;
 // Eigener Schlüssel für die Raumpakete (ChaCha20-Poly1305, siehe chachapoly.h): gleiches Passwort, anderer Salt.
@@ -134,8 +140,10 @@ inline size_t bytesPerSample(SampleFormat format) {
   return format == SampleFormat::S32 ? 4 : (format == SampleFormat::S24 ? 3 : 2);
 }
 
+// Hi-Res bis 96 kHz. Der PCM5102A könnte 384 kHz, aber bei 192 kHz reicht die Rechenzeit des ESP32-S3 nicht
+// (gemessen: Kern 0 voll, Task-Watchdog), und hörbar besser ist es nicht.
 inline bool isSupportedRate(uint32_t rate) {
-  return rate == 44100 || rate == 48000;
+  return rate == 44100 || rate == 48000 || rate == 88200 || rate == 96000;
 }
 
 }  // namespace skyaudio

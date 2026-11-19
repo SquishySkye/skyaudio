@@ -14,6 +14,8 @@ namespace SkyAudio
         void Stop();
         void SetTarget(IPAddress address, int port);
         void SetKey(string passphrase);
+        /// <summary>true: ChaCha20-Poly1305 (SKYX), wenn der Empfänger es kann; false: AES-GCM (SKYE).</summary>
+        void SetCipher(bool chacha);
         /// <summary>Empfänger antwortet nicht mehr, obwohl Ton läuft (aus einem Hintergrund-Thread).</summary>
         event Action LinkLost;
         /// <summary>Abgreifen gescheitert, z. B. Ausgabegerät abgezogen (aus einem Hintergrund-Thread).</summary>
@@ -268,6 +270,8 @@ namespace SkyAudio
             {
                 if (Enabled && IPAddress.TryParse(Host, out var target))
                 {
+                    // Verfahren vor dem Ziel: Das erste Paket geht schon mit dem richtigen (ChaCha bei neuer Firmware)
+                    _audio.SetCipher(Devices.Any(d => d.Address != null && d.Address.Equals(target) && d.SupportsChaCha));
                     _audio.SetTarget(target, PacketSender.DefaultPort);
                     if (restart) _audio.Stop();
                     if (!_audio.IsRunning) _audio.Start(_settings.CaptureDeviceId);

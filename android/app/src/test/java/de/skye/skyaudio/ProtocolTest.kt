@@ -58,6 +58,24 @@ class ProtocolTest {
         assertTrue(Protocol.isSilent(buffer, 0, 15))
     }
 
+    /** SKYX: ChaCha20-Poly1305 mit eigenem Salt, Header als AAD; Gegenprobe mit der Standard-Umsetzung der JVM. */
+    @Test
+    fun chachaPacketRoundTrip() {
+        val packet = ByteArray(Protocol.HEADER_BYTES + Protocol.PAYLOAD_BYTES) { (it * 5).toByte() }
+        Protocol.writeAudioHeader(packet, 0x4321, 480)
+        val sealer = PacketSealer("geheim123", chacha = true)
+        val out = ByteArray(packet.size + PacketSealer.OVERHEAD)
+        val length = sealer.seal(packet, packet.size, out)
+        assertEquals(PacketSealer.MAGIC_ENCRYPTED_CHACHA, ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).int)
+        val spec = javax.crypto.spec.PBEKeySpec("geheim123".toCharArray(), PacketSealer.CHACHA_KEY_SALT.toByteArray(), PacketSealer.KEY_ITERATIONS, 256)
+        val key = javax.crypto.spec.SecretKeySpec(javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "ChaCha20")
+        val cipher = PacketSealer.chachaCipher()
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, key, javax.crypto.spec.IvParameterSpec(out.copyOfRange(20, 32)))
+        cipher.updateAAD(out, 0, 20)
+        val plain = cipher.doFinal(out, 32, length - 32)
+        assertTrue(plain.contentEquals(packet.copyOfRange(20, packet.size)))
+    }
+
     /** Verschlüsseltes Paket: Aufbau stimmt, lässt sich mit demselben Passwort öffnen, Manipulation fällt auf. */
     @Test
     fun sealedPacketRoundTrip() {

@@ -46,6 +46,7 @@ class AudioCrypto {
   SemaphoreHandle_t mutex_ = nullptr;
   // AES-256-GCM in Software (core/aes_gcm.h): Die AES-Hardware des ESP32-S3 hing unter Last endlos (Task-Watchdog)
   AesGcm gcm_;
+  uint8_t chachaKey_[kKeyBytes] = {};  // für SKYX-Pakete (ChaCha20-Poly1305, eigener Salt)
   bool enabled_ = false;
 
   // Wiederholungsschutz je Stream: höchster gesehener Zähler und ein Bitfeld der 1024 davor. So groß, damit

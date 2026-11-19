@@ -25,6 +25,7 @@ internal sealed class WasapiAudioSender : IAudioSender
     private IPAddress _target;
     private int _port = PacketSender.DefaultPort;
     private string _key = "";
+    private bool _chacha;  // Empfänger kann ChaCha20 (SKYX), siehe SenderController
 
     public bool IsRunning => _capture != null;
     public event Action LinkLost;
@@ -60,6 +61,12 @@ internal sealed class WasapiAudioSender : IAudioSender
         _sender?.SetKey(_key);
     }
 
+    public void SetCipher(bool chacha)
+    {
+        _chacha = chacha;
+        _sender?.SetCipher(chacha);
+    }
+
     /// <param name="captureDeviceId">leer = aktuelles Standard-Ausgabegerät</param>
     public void Start(string captureDeviceId)
     {
@@ -74,6 +81,7 @@ internal sealed class WasapiAudioSender : IAudioSender
         _capture = new LowLatencyLoopback(device);
         _converter = new AudioConverter(_capture.WaveFormat);
         _sender = new PacketSender(_converter.OutputRate);
+        _sender.SetCipher(_chacha);
         _sender.SetKey(_key);
         _sender.SetTarget(_target, _port);
         _sender.LinkLost += () => LinkLost?.Invoke();

@@ -12,7 +12,9 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-data class FoundDevice(val name: String, val address: String, val httpPort: Int = 80, val audioPort: Int = Protocol.UDP_PORT)
+/** [chacha]: Empfänger entschlüsselt ChaCha20-Poly1305 (SKYX), ältere Firmware nur AES-GCM. */
+data class FoundDevice(val name: String, val address: String, val httpPort: Int = 80, val audioPort: Int = Protocol.UDP_PORT,
+                       val chacha: Boolean = false)
 
 /**
  * Sucht Empfänger. Jede Adresse im eigenen /24 wird einzeln angeschrieben: Das klappt auch dort, wo
@@ -65,6 +67,7 @@ object Discovery {
                 address = address,
                 httpPort = info.optInt("http", 80),
                 audioPort = info.optInt("audio", Protocol.UDP_PORT),
+                chacha = info.optJSONArray("ciphers")?.let { list -> (0 until list.length()).any { list.optString(it) == "chacha20" } } == true,
             )
         } catch (_: JSONException) {
             null

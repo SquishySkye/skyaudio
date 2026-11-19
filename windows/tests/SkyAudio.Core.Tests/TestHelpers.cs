@@ -78,6 +78,8 @@ internal sealed class ToneSender : IAudioSender
         _sender?.SetKey(_key);
     }
 
+    public void SetCipher(bool chacha) => _sender?.SetCipher(chacha);
+
     public void RaiseLinkLost() => LinkLost?.Invoke();
     public void Dispose() => Stop();
 }
@@ -101,6 +103,8 @@ internal sealed class RecordingSender : IAudioSender
     public void Stop() => IsRunning = false;
     public void SetTarget(IPAddress address, int port) => Target = address;
     public void SetKey(string passphrase) => Key = passphrase;
+    public bool ChaCha;
+    public void SetCipher(bool chacha) => ChaCha = chacha;
     public void RaiseLinkLost() => LinkLost?.Invoke();
     public void RaiseFailed(string message) => Failed?.Invoke(message);
     public void Dispose() { }

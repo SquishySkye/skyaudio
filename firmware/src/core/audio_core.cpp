@@ -424,11 +424,13 @@ SKYAUDIO_HOT void AudioCore::render(float* out, uint32_t frames, uint32_t nowMs,
   }
 
   // Ausgaberate: Solange etwas läuft, bleibt sie (ein Wechsel würde den I2S-Takt umstellen und knacken).
-  // Fängt nach Ruhe etwas an, gibt die erste aktive Spur die Rate vor; andere Raten rechnet ihre Spur um.
+  // Fängt nach Ruhe ein Stream an, gibt er die Rate vor (Hi-Res: 88,2/96 kHz direkt, ohne Umrechnen); andere
+  // Raten rechnet ihre Spur um. Nur der Zustand zählt, nicht ob ein Sender die Spur noch belegt: Sonst blieb
+  // nach einem 48-kHz-Stream die Rate stehen, und ein folgender 96-kHz-Stream wurde heruntergerechnet.
   bool anyActive = false;
   int firstActive = -1;
   for (int i = 0; i < laneCount_; ++i) {
-    if (lanes_[i].state() != StreamState::Idle || lanes_[i].owner() != 0) {
+    if (lanes_[i].state() != StreamState::Idle) {
       anyActive = true;
       if (firstActive < 0) firstActive = i;
     }

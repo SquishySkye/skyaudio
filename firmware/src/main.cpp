@@ -148,6 +148,11 @@ void refreshDiscoveryReply() {
   document["firmware"] = SKYAUDIO_VERSION;
   // Sender sehen so schon bei der Suche, dass sie ein Passwort brauchen (kein Geheimnis, nur ein Hinweis).
   document["encrypted"] = audio.encryptionRequired();
+  // Verfahren, die dieses Gerät entschlüsselt: chacha20 (SKYX) ist auf dem ESP deutlich schneller, nötig für Hi-Res
+  JsonArray ciphers = document["ciphers"].to<JsonArray>();
+  ciphers.add("aes-gcm");
+  ciphers.add("chacha20");
+  document["maxRate"] = 96000;
   String reply;
   serializeJson(document, reply);
   audio.setDiscoveryReply(reply);

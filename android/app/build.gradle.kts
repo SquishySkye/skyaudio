@@ -13,8 +13,8 @@ android {
         applicationId = "de.skye.skyaudio"
         minSdk = 29   // Android 10: Erst ab hier gibt es das Abgreifen des Wiedergabetons
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.7.1"
+        versionCode = 10
+        versionName = "1.8.0"
     }
 
     buildTypes {

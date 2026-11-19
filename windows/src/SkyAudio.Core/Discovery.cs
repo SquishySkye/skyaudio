@@ -17,6 +17,11 @@ namespace SkyAudio
         public IPAddress Address;
         public int HttpPort = 80;
         public int AudioPort = PacketSender.DefaultPort;
+        /// <summary>Verfahren, die der Empfänger entschlüsselt ("aes-gcm", "chacha20"); leer = ältere Firmware.</summary>
+        public string[] Ciphers = Array.Empty<string>();
+        /// <summary>Höchste Abtastrate des Empfängers (0 = unbekannt, ältere Firmware: 48 kHz).</summary>
+        public int MaxRate;
+        public bool SupportsChaCha => Array.IndexOf(Ciphers, "chacha20") >= 0;
         public override string ToString() => $"{Name} ({Address})";
     }
 
@@ -110,6 +115,9 @@ namespace SkyAudio
                         Address = address,
                         HttpPort = root.TryGetProperty("http", out var http) ? http.GetInt32() : 80,
                         AudioPort = root.TryGetProperty("audio", out var audio) ? audio.GetInt32() : PacketSender.DefaultPort,
+                        Ciphers = root.TryGetProperty("ciphers", out var ciphers) && ciphers.ValueKind == JsonValueKind.Array
+                            ? ciphers.EnumerateArray().Select(c => c.GetString() ?? "").ToArray() : Array.Empty<string>(),
+                        MaxRate = root.TryGetProperty("maxRate", out var maxRate) ? maxRate.GetInt32() : 0,
                     };
                 }
                 catch (Exception e) when (e is JsonException || e is InvalidOperationException || e is FormatException)

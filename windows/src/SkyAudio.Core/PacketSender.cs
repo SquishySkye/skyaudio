@@ -60,7 +60,9 @@ namespace SkyAudio
         private readonly int _sampleRate;
         private uint _frameIndex;
         private IPEndPoint _target;
-        private AesGcmSealer _sealer;              // null = unverschlüsselt
+        private IPacketSealer _sealer;             // null = unverschlüsselt
+        private string _passphrase = "";
+        private bool _useChaCha;                   // SKYX statt SKYE (Empfänger meldet "chacha20")
         private readonly byte[] _sealed = new byte[HeaderBytes + MaxPayloadBytes + AesGcmSealer.Overhead];
         // Bittiefe laut Gerät (SKYF): sinkt bei schwachem Funk. Bis zur ersten Meldung 24 Bit, das kann jede Firmware.
         private volatile int _deviceBits = 24;
@@ -134,8 +136,27 @@ namespace SkyAudio
         /// <summary>Audio-Passwort setzen; leer = unverschlüsselt. Gilt ab dem nächsten Paket.</summary>
         public void SetKey(string passphrase)
         {
-            var sealer = string.IsNullOrEmpty(passphrase) ? null : new AesGcmSealer(passphrase);
-            AesGcmSealer old;
+            _passphrase = passphrase ?? "";
+            RebuildSealer();
+        }
+
+        /// <summary>ChaCha20-Poly1305 (SKYX) statt AES-GCM; fällt auf AES-GCM zurück, wenn Windows es nicht kann.</summary>
+        public void SetCipher(bool chacha)
+        {
+            bool wanted = chacha && ChaChaSealer.IsSupported;
+            if (wanted == _useChaCha) return;
+            _useChaCha = wanted;
+            RebuildSealer();
+        }
+
+        /// <summary>Verfahren, das gerade verwendet wird (für die Anzeige).</summary>
+        public string CipherName => _sealer == null ? "aus" : (_useChaCha ? "ChaCha20-Poly1305" : "AES-256-GCM");
+
+        private void RebuildSealer()
+        {
+            IPacketSealer sealer = string.IsNullOrEmpty(_passphrase) ? null
+                : _useChaCha ? new ChaChaSealer(_passphrase) : new AesGcmSealer(_passphrase);
+            IPacketSealer old;
             lock (_lock) { old = _sealer; _sealer = sealer; }
             old?.Dispose();
         }
