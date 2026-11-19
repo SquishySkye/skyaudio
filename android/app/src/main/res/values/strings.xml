@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="volume_keys_label">Lautstärketasten für SkyAudio</string>
+    <string name="volume_keys_description">Solange SkyAudio sendet, regeln die Lautstärketasten den Empfänger statt des Handys. Sonst bleibt alles wie gewohnt. Liest keine Bildschirminhalte.</string>
+</resources>

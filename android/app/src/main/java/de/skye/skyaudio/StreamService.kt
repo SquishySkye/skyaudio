@@ -145,6 +145,7 @@ class StreamService : Service() {
         pump = newPump
         StreamState.error.value = null
         StreamState.running.value = true
+        RemoteVolume.start(this, host)  // Lautstärketasten regeln ab jetzt den Empfänger
 
         worker = thread(name = "SkyAudio-Senden") {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -171,6 +172,7 @@ class StreamService : Service() {
         releaseLocks()
         restorePhoneOutput()
         StreamState.running.value = false
+        RemoteVolume.stop()
     }
 
     private fun fail(message: String) {

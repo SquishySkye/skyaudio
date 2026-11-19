@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
             val error by StreamState.error.collectAsState()
             var host by remember { mutableStateOf(preferences.getString("host", "") ?: "") }
             var mutePhone by remember { mutableStateOf(preferences.getBoolean("mutePhone", false)) }
+            var volumeKeys by remember { mutableStateOf(volumeKeysEnabled()) }
             var pauseOnLoss by remember { mutableStateOf(preferences.getBoolean("pauseOnLoss", true)) }
             var status by remember { mutableStateOf<DeviceStatus?>(null) }
             val devices = remember { mutableStateListOf<FoundDevice>() }
@@ -157,6 +158,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     status = fresh
+                    fresh?.let { RemoteVolume.applyFromDevice(it.volume) }
+                    volumeKeys = volumeKeysEnabled()
                     // Echo eines gerade gezogenen Reglers nicht übernehmen, sonst springt er zurück.
                     if (System.currentTimeMillis() - lastVolumeChange > VOLUME_ECHO_HOLD_MS) volumeDraft = null
                     delay(POLL_INTERVAL_MS)
@@ -178,6 +181,7 @@ class MainActivity : ComponentActivity() {
                         volume = volumeDraft ?: status?.volume ?: 0,
                         mutePhone = mutePhone,
                         pauseOnLoss = pauseOnLoss,
+                        volumeKeys = volumeKeys,
                         hotspotPhase = hotspotPhase,
                         hotspotPassword = hotspotPassword,
                         audioKey = audioKey,
@@ -207,6 +211,10 @@ class MainActivity : ComponentActivity() {
                             preferences.edit().putBoolean("pauseOnLoss", value).apply()
                         },
                         onOpenWeb = { showWeb = true },
+                        onVolumeKeys = {
+                            // Direkt in die Bedienungshilfen; dort "Lautstärketasten für SkyAudio" einschalten
+                            startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
                         onHotspot = {
                             if (hotspotPhase == HotspotConnector.Phase.Connected || hotspotPhase == HotspotConnector.Phase.Connecting) {
                                 if (running) StreamService.stop(this)
@@ -235,6 +243,13 @@ class MainActivity : ComponentActivity() {
         if (isFinishing && !StreamState.running.value) HotspotConnector.disconnect(this)
         super.onDestroy()
     }
+
+    /** Ist die Bedienungshilfe "Lautstärketasten für SkyAudio" eingeschaltet? */
+    private fun volumeKeysEnabled(): Boolean {
+        val manager = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        return manager.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .any { it.resolveInfo.serviceInfo.packageName == packageName && it.resolveInfo.serviceInfo.name.endsWith("VolumeKeyService") }
+    }
 }
 
 // Eingebettet statt im Browser: Im Hotspot ohne Internet würde der Browser über mobile Daten gehen und das
@@ -251,4 +266,5 @@ private fun DeviceWebView(url: String) {
             loadUrl(url)
         }
     })
+
 }

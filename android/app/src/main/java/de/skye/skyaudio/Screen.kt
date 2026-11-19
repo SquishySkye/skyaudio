@@ -75,6 +75,7 @@ data class ScreenState(
     val hotspotPassword: String,
     val audioKey: String = "",   // Audio-Passwort für die Verschlüsselung, leer = aus
     val pauseOnLoss: Boolean = true,  // bei Verbindungsverlust laufende Musik/Videos pausieren
+    val volumeKeys: Boolean = false,  // Bedienungshilfe für die Lautstärketasten eingeschaltet
 )
 
 class ScreenActions(
@@ -89,6 +90,7 @@ class ScreenActions(
     val onHotspotPassword: (String) -> Unit,
     val onAudioKey: (String) -> Unit = {},
     val onPauseOnLoss: (Boolean) -> Unit = {},
+    val onVolumeKeys: () -> Unit = {},
 )
 
 /** Material You ab Android 12; sonst (und in den Bildschirmtests) das Standard-Farbschema von Material 3. */
@@ -155,6 +157,17 @@ fun SkyAudioScreen(state: ScreenState, actions: ScreenActions) {
                 SectionCard("Handy") {
                     SwitchItem("Handy beim Senden stumm schalten", "Setzt die Medienlautstärke auf 0 und stellt sie danach wieder her.",
                         state.mutePhone, actions.onMutePhone)
+                    ListItem(
+                        headlineContent = { Text("Lautstärketasten regeln den Empfänger") },
+                        supportingContent = {
+                            Text(if (state.volumeKeys) "An: Beim Senden ändern die Tasten die Lautstärke am Empfänger."
+                                 else "Einmal in den Bedienungshilfen „Lautstärketasten für SkyAudio“ einschalten. Ohne klappt es nur, wenn Android die Tasten von selbst hierher schickt.")
+                        },
+                        trailingContent = if (state.volumeKeys) null else {
+                            { FilledTonalButton(onClick = actions.onVolumeKeys) { Text("Einschalten") } }
+                        },
+                        colors = itemColors(),
+                    )
                 }
                 Text("Apps mit Kopierschutz erlauben das Abgreifen ihres Tons teils nicht.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
