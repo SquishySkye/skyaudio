@@ -257,6 +257,7 @@ SKYAUDIO_HOT void SyncLane::render(float* out, uint32_t frames, int64_t heardAtU
     readFrame_ = target;
     resampler_.reset();
     integral_ = 0.0;
+    errorFilter1_ = errorFilter2_ = 0.0;  // nach dem Einrasten stimmt die Lage, Filter von vorn
     locked_.store(true, std::memory_order_relaxed);
     relocks_.fetch_add(1, std::memory_order_relaxed);
   }
@@ -270,7 +271,12 @@ SKYAUDIO_HOT void SyncLane::render(float* out, uint32_t frames, int64_t heardAtU
   }
 
   // Grundverhältnis (andere Rate, Gangabweichung der Quarze) plus PI-Korrektur der Restabweichung.
-  const double errorSeconds = error / rate;
+  // Abweichung zweistufig glätten (siehe kPullSeconds); Neu-Einrasten oben prüft weiter die ungefilterte
+  const double blockSeconds = static_cast<double>(frames) / static_cast<double>(outRate);
+  const double alpha = blockSeconds / (kErrorFilterSeconds + blockSeconds);
+  errorFilter1_ += (error / rate - errorFilter1_) * alpha;
+  errorFilter2_ += (errorFilter1_ - errorFilter2_) * alpha;
+  const double errorSeconds = errorFilter2_;
   const double limit = kMaxCorrectionPpm * 1e-6;
   double correction = -errorSeconds / kPullSeconds - integral_ / (kPullSeconds * kIntegralSeconds);
   if (correction > limit || correction < -limit) {

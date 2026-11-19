@@ -150,7 +150,13 @@ class SyncLane {
  private:
   static constexpr uint32_t kTimeoutMs = 500;     // so lange ohne Paket: Ton ausblenden
   static constexpr double kRelockSeconds = 0.020; // größere Abweichung: springen statt nachregeln
-  static constexpr double kPullSeconds = 0.5;     // Restabweichung in etwa 0,5 s ausregeln (P-Anteil)
+  // P-Anteil: Restabweichung in etwa 2 s ausregeln. Die gemessene Abweichung springt mit jedem Uhrabgleich und
+  // jedem Paket um einige 100 µs; direkt nachgeregelt (vorher 0,5 s, ungefiltert) wackelte die Wiedergabe mit
+  // 86 µs Jitter (Simulation), das sind Verzerrungen bei hohen Tönen. Deshalb gefiltert (kErrorFilterSeconds,
+  // zwei Stufen) und ruhiger geregelt. Phasenreserve des Regelkreises so rund 60°.
+  static constexpr double kPullSeconds = 2.0;
+  static constexpr double kErrorFilterSeconds = 0.3;
+  double errorFilter1_ = 0.0, errorFilter2_ = 0.0;  // geglättete Abweichung in s (nur Audio-Task)
   // I-Anteil: zieht eine bleibende Ratenabweichung (Leiter-Takt, Fehler der Gang-Schätzung) in ~10 s heraus.
   // Gemessen schwankte die echte Rate des Leiters zwischen Läufen (−1338 / −2246 ppm), die Schätzung allein
   // braucht ~30 s; ohne I-Anteil lief die Abweichung in der Zeit bis zum Neu-Einrasten (20 ms).

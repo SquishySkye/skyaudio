@@ -8,7 +8,9 @@ namespace skyaudio {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kKaiserBeta = 8.0;  // etwa -80 dB Sperrdämpfung
+// Kaiser-Beta: mit 32 Stützstellen bester Kompromiss aus Genauigkeit bis 20 kHz und Fehler durch das Fenster
+// (auf dem Host mit testChainSinad ausgemessen)
+constexpr double kKaiserBeta = 9.0;
 
 // Modifizierte Besselfunktion erster Art, 0. Ordnung (Reihenentwicklung).
 double besselI0(double x) {
@@ -29,7 +31,16 @@ double sinc(double x) {
 
 }  // namespace
 
+float SincResampler::table_[SincResampler::kPhases + 1][SincResampler::kTaps];
+bool SincResampler::tableReady_ = false;
+
 SincResampler::SincResampler() {
+  // Nur einmal rechnen (alle Spuren teilen die Tabelle); Konstruktoren laufen beim Start, nicht parallel.
+  if (tableReady_) {
+    reset();
+    return;
+  }
+  tableReady_ = true;
   // Mittelpunkt: Position zwischen den Stützstellen kTaps/2 - 1 und kTaps/2.
   const double center = static_cast<double>(kTaps / 2 - 1);  // bewusst ganzzahlig
   const double halfWidth = kTaps / 2.0;

@@ -4,6 +4,7 @@
 // vertauschte Pakete, Taktabweichung und konkurrierende Sender.
 #include <cassert>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
@@ -1186,6 +1187,8 @@ void testMoreSendersThanLanes() {
 // Zwei Empfänger: Leiter (bekommt den Ton vom Sender) und Folger. Die Uhr des Folgers geht anders (Versatz und
 // 80 ppm schneller), das WLAN verzögert unregelmäßig (2–25 ms) und verliert Pakete. Geprüft wird, wie genau beide
 // Räume in echter Zeit dasselbe spielen.
+double spectrumSinad(const std::vector<float>& out, double rate);
+
 void testRoomsPlayInSync() {
   std::printf("Mehrere Räume: Folger spielt synchron zum Leiter\n");
   DspParams params = Fixture::neutral();
@@ -1307,6 +1310,14 @@ void testRoomsPlayInSync() {
     }
     return std::atan2(im, re);
   };
+  // Klangqualität im Spektrum (100-Hz-Ton, Sender 16 Bit = Obergrenze ~93 dB). Beim Folger kosten die 3 %
+  // simulierten Paketverluste viel (jede Lücke wird überbrückt); ohne Verluste ist er so gut wie der Leiter.
+  std::vector<float> lv, fv;
+  for (const auto& [t, v] : leaderOut) lv.push_back(v);
+  for (const auto& [t, v] : followerOut) fv.push_back(v);
+  if (lv.size() > (1u << 16) && fv.size() > (1u << 16)) {
+    std::printf("  SINAD im Spektrum: Leiter %.1f dB, Folger %.1f dB\n", spectrumSinad(lv, kRate), spectrumSinad(fv, kRate));
+  }
   double diff = phase(followerOut) - phase(leaderOut);
   while (diff > kPi) diff -= 2 * kPi;
   while (diff < -kPi) diff += 2 * kPi;
@@ -1384,6 +1395,76 @@ void testHiResRateSwitch() {
   CHECK(level > 0.36 && level < 0.44, "Pegel %.3f", level);
 }
 
+
+// SINAD der ganzen Empfängerkette (32-Bit-Eingang, Taktausgleich wie am echten ESP, dessen I2S ~2000 ppm daneben
+// liegt): Abstand des Tons zu allem anderen (Klirren + Rauschen + Fehler des Resamplers), im Spektrum gemessen
+// (Blackman-Harris-Fenster, Ton = ±12 Bins um die Spitze, Rest = Störung bis 20 kHz). Ergebnis in dB.
+void fftInPlace(std::vector<std::complex<double>>& x) {
+  const size_t n = x.size();
+  for (size_t i = 1, j = 0; i < n; ++i) {
+    size_t bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) std::swap(x[i], x[j]);
+  }
+  for (size_t len = 2; len <= n; len <<= 1) {
+    const std::complex<double> step = std::polar(1.0, -2.0 * kPi / static_cast<double>(len));
+    for (size_t i = 0; i < n; i += len) {
+      std::complex<double> w = 1.0;
+      for (size_t k = 0; k < len / 2; ++k, w *= step) {
+        const auto u = x[i + k], v = x[i + k + len / 2] * w;
+        x[i + k] = u + v;
+        x[i + k + len / 2] = u - v;
+      }
+    }
+  }
+}
+
+double spectrumSinad(const std::vector<float>& out, double rate) {
+  constexpr size_t kN = 1 << 16;
+  const size_t from = out.size() - kN;  // Ende des Laufs: eingeschwungen
+  std::vector<std::complex<double>> x(kN);
+  for (size_t i = 0; i < kN; ++i) {
+    const double t = 2.0 * kPi * static_cast<double>(i) / (kN - 1);
+    // 7-Term-Blackman-Harris: Nebenkeulen unter -180 dB, misst also weit unter die Grenze des DAC
+    const double window = 0.27105140069342 - 0.43329793923448 * std::cos(t) + 0.21812299954311 * std::cos(2 * t) -
+                          0.06592544638803 * std::cos(3 * t) + 0.01081174209837 * std::cos(4 * t) -
+                          0.00077658482522 * std::cos(5 * t) + 0.00001388721735 * std::cos(6 * t);
+    x[i] = out[from + i] * window;
+  }
+  fftInPlace(x);
+  const size_t limit = static_cast<size_t>(20000.0 / rate * kN);
+  size_t peak = 1;
+  for (size_t k = 1; k < limit; ++k) if (std::norm(x[k]) > std::norm(x[peak])) peak = k;
+  double signal = 0, noise = 0;
+  for (size_t k = 1; k < limit; ++k) {
+    (k + 16 >= peak && k <= peak + 16 ? signal : noise) += std::norm(x[k]);
+  }
+  return 10.0 * std::log10(signal / std::max(noise, 1e-300));
+}
+
+double chainSinad(double hz, double driftPpm) {
+  Fixture f;
+  FakeSender sender(1, SampleFormat::S32);
+  RunOptions options;
+  options.driftPpm = driftPpm;
+  options.seconds = 6.0;
+  return spectrumSinad(runStream(f, sender, options, sineAt(hz, 0.5)), kRate);
+}
+
+void testChainSinad() {
+  // 100 ppm: typischer Quarzunterschied zwischen PC/Handy und ESP (der Regler gleicht bis ±800 ppm aus)
+  std::printf("Klangqualität der Kette (SINAD, 32 Bit rein, 48 kHz, Taktausgleich 100 ppm)\n");
+  double worst = 1e9;
+  for (const double hz : {1000.0, 5000.0, 10000.0, 15000.0, 20000.0}) {
+    const double sinad = chainSinad(hz, 100.0);
+    std::printf("  %6.0f Hz: %6.1f dB\n", hz, sinad);
+    if (hz <= 15000.0) worst = std::min(worst, sinad);
+  }
+  // Grenze: besser als der DAC (PCM5102A: THD+N -93 dB), damit die Software nie das schwächste Glied ist
+  CHECK(worst > 95.0, "SINAD bis 15 kHz nur %.1f dB", worst);
+}
+
 void testChaChaPolyRfc8439() {
   std::printf("Raum-Verschlüsselung: ChaCha20-Poly1305 nach RFC 8439\n");
   uint8_t key[32];
@@ -1446,6 +1527,7 @@ int main() {
   testRoomsPlayInSync();
   testChaChaPolyRfc8439();
   testHiResRateSwitch();
+  testChainSinad();
 
   if (failures > 0) {
     std::printf("\n%d Prüfungen fehlgeschlagen\n", failures);

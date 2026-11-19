@@ -59,6 +59,22 @@ ihre Spur um. Über 48 kHz fordert der Empfänger immer große Pakete an (Paketf
 lief dabei voll (Task-Watchdog). Gemessen bei 96 kHz/24 Bit mit `SKYX`: Kern 0 ~30 % frei, Kern 1 ~40 % frei.
 Die Bittiefe richtet sich wie bisher nach Funk und Priorität (24 Bit bei mittlerem Funk nur mit „Qualität“).
 
+### Klangqualität der Empfänger-Software (Host-Test `testChainSinad`)
+
+SINAD (Abstand Ton zu Klirren + Rauschen), 32 Bit rein, 48 kHz, 100 ppm Taktausgleich:
+
+| | 1 kHz | 10 kHz | 15 kHz | 20 kHz |
+|---|---|---|---|---|
+| vorher (Resampler 16 Stützstellen, Regler einstufig geglättet) | 97 dB | 77 dB | 74 dB | 57 dB |
+| jetzt (32 Stützstellen/256 Teilpositionen, zweistufig geglättet) | 134 dB | 118 dB | 112 dB | 96 dB |
+
+Haupttreiber war nicht der Resampler, sondern der Taktregler: Der Sägezahn des Pufferstands (Pakete 120, Blöcke
+128 Frames → Schwebung ~25 Hz) ließ die Tonhöhe um ~1 ppm wackeln, also Jitter, der mit der Frequenz wächst.
+Damit liegt die Software deutlich unter dem DAC (PCM5102A: THD+N −93 dB, Dynamik 112 dB). Der Folger mehrerer
+Räume regelt jetzt mit gefilterter Abweichung (zwei Stufen à 0,3 s, Nachziehen in 2 s) und ist ohne Paketverlust
+so gut wie der Leiter (Simulation 92,8 dB, Grenze dort der 16-Bit-Testsender). Rechenzeit bei 96 kHz: Ton-Task
+~61 % von Kern 1.
+
 Auf dem ESP32-S3 rechnet AES-GCM in Software (`core/aes_gcm`), nicht in der AES-Hardware: Deren DMA-Weg blieb unter
 Last (Leiter mehrerer Räume) endlos hängen, der Task-Watchdog startete das Gerät neu. Das Paketformat ist unverändert.
 

@@ -4,9 +4,13 @@
 // Ohne Ausgleich läuft der Puffer irgendwann leer oder über. Der ESP32-S3 hat keine APLL, mit der man
 // den I2S-Takt fein nachziehen könnte, deshalb wird das Signal minimal in der Software umgerechnet.
 //
-// Verfahren: Kaiser-gefensterter Sinc mit 16 Stützstellen. Die Koeffizienten liegen für 64 Teilpositionen
-// in einer Tabelle, dazwischen wird linear interpoliert. Das Verhältnis liegt immer sehr nah bei 1, ein
-// Tiefpass ist also nicht nötig. Bei Teilposition 0 ist das Filter exakt ein Einheitsimpuls.
+// Verfahren: Kaiser-gefensterter Sinc mit 32 Stützstellen. Die Koeffizienten liegen für 256 Teilpositionen
+// in einer Tabelle (einmal für alle Spuren, 33 KB), dazwischen wird linear interpoliert. Das Verhältnis liegt
+// immer sehr nah bei 1, ein Tiefpass ist also nicht nötig. Bei Teilposition 0 ist das Filter exakt ein
+// Einheitsimpuls.
+//
+// Vorher 16 Stützstellen/64 Teilpositionen: gemessen (SINAD bei 2000 ppm Taktausgleich, 48 kHz) 89 dB bei 1 kHz,
+// aber nur 61 dB bei 20 kHz, also deutlich schlechter als der DAC (PCM5102A ~93 dB THD+N). Siehe testChainSinad.
 #pragma once
 
 #include <cstdint>
@@ -15,8 +19,8 @@ namespace skyaudio {
 
 class SincResampler {
  public:
-  static constexpr int kTaps = 16;
-  static constexpr int kPhases = 64;
+  static constexpr int kTaps = 32;
+  static constexpr int kPhases = 256;
 
   SincResampler();
 
@@ -70,7 +74,9 @@ class SincResampler {
     head_ = (head_ + 1) % kTaps;
   }
 
-  float table_[kPhases + 1][kTaps];
+  // Für alle Instanzen gemeinsam (einmal berechnet): 257 × 32 Float = 33 KB statt 33 KB je Spur
+  static float table_[kPhases + 1][kTaps];
+  static bool tableReady_;
   float history_[2][kTaps * 2];
   int head_ = 0;
   uint32_t phase_ = 0;

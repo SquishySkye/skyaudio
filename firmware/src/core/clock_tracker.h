@@ -1,7 +1,11 @@
 // Regler für den Taktausgleich: Hält den Pufferstand im Mittel auf der Ziel-Latenz.
 //
-// Der Pufferstand schwankt wegen paketweiser Ankunft sägezahnartig, deshalb wird er zuerst über etwa
-// eine Sekunde geglättet. Ein PI-Regler rechnet die Abweichung dann in eine kleine Korrektur um.
+// Der Pufferstand schwankt wegen paketweiser Ankunft sägezahnartig, deshalb wird er zuerst zweistufig über je
+// etwa eine Sekunde geglättet. Ein PI-Regler rechnet die Abweichung dann in eine kleine Korrektur um.
+//
+// Warum zweistufig: Paketgröße und Blockgröße passen nicht zusammen (120 gegen 128 Frames), der Sägezahn hat
+// dadurch langsame Anteile um 25 Hz. Einstufig blieben davon Reste, die die Tonhöhe minimal wackeln ließen
+// (Frequenzmodulation = Jitter, steigt mit der Frequenz). Die zweite Stufe drückt den Rest weiter.
 //
 // Auslegung bei 48 kHz: Ein ppm verschiebt den Pufferstand um 0,048 Frames/s. Mit kP = 2 ppm/Frame
 // ergibt das eine Zeitkonstante von rund 10 s – langsam genug, um nicht hörbar zu sein, und schnell
@@ -52,7 +56,7 @@ class ClockTracker {
   bool steady() const { return settled_ && pendingShift_ == 0.0; }
 
   // Wie weit das geglättete Mittel noch über dem Sollwert liegt.
-  double fillError() const { return averageFill_ - setpoint_; }
+  double fillError() const { return smoothFill_ - setpoint_; }
 
   // Vollständiger Reset bei einem neuen Sender.
   void resetAll() {
@@ -76,6 +80,7 @@ class ClockTracker {
       }
       setpoint_ = settleSum_ / settleCount_;
       averageFill_ = setpoint_;
+      smoothFill_ = setpoint_;
       settled_ = true;
     }
     // Offene Verschiebung abarbeiten: Mehr lesen senkt den Stand, weniger lesen hebt ihn.
@@ -87,13 +92,15 @@ class ClockTracker {
       const double step = clamp(pendingShift_, limit);
       setpoint_ += step;
       averageFill_ += step;
+      smoothFill_ += step;
       pendingShift_ -= step;
       shiftPpm = step > 0.0 ? -rate : rate;
     }
 
     averageFill_ += (static_cast<double>(fillFrames) - averageFill_) * dt / kSmoothingSeconds;
+    smoothFill_ += (averageFill_ - smoothFill_) * dt / kSmoothingSeconds;  // zweite Stufe, siehe oben
 
-    const double error = averageFill_ - setpoint_;
+    const double error = smoothFill_ - setpoint_;
     integralPpm_ += kIntegral * error * dt;
     integralPpm_ = clamp(integralPpm_, kMaxIntegralPpm);
     // Verschiebung kommt oben drauf, damit eine schnelle Verschiebung nicht vom Regel-Limit geschluckt wird.
@@ -110,6 +117,7 @@ class ClockTracker {
   }
 
   double averageFill_ = 0.0;
+  double smoothFill_ = 0.0;  // zweite Glättungsstufe
   double settleSum_ = 0.0;
   uint32_t settleCount_ = 0;
   bool settled_ = false;
