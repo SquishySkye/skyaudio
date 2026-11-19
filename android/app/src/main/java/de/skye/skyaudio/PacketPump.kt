@@ -17,6 +17,9 @@ class PacketPump(
     private val sampleRate: Int = Protocol.SAMPLE_RATE,
     /** null = unverschlüsselt. Sonst geht jedes Paket (auch das Stop) als SKYE-Paket hinaus. */
     private val sealer: PacketSealer? = null,
+    /** Gleichbleibende Gerätekennung und Name fürs Hello (Lautstärke und Vorrang je Gerät am Empfänger). */
+    private val deviceId: Long = 0L,
+    private val deviceName: String = "",
 ) {
     private val sealed = ByteArray(Protocol.HEADER_BYTES + Protocol.MAX_PACK * Protocol.PAYLOAD_BYTES + PacketSealer.OVERHEAD)
 
@@ -34,6 +37,10 @@ class PacketPump(
      * Rückmelde-Thread), damit der Dienst laufende Musik und Videos pausiert. Wieder Rückmeldung = wieder scharf.
      */
     @Volatile var onLinkLost: (() -> Unit)? = null
+    /** Empfänger bittet um Pause, weil ein anderes Gerät Vorrang hat (aus dem Rückmelde-Thread). */
+    @Volatile var onPauseRequest: (() -> Unit)? = null
+    private var lastHelloMs = 0L
+    private var lastPauseMs = 0L
     @Volatile private var lastAudioMs = 0L
     @Volatile private var lastFeedbackMs = 0L   // 0 = vom Gerät noch keine Rückmeldung (ältere Firmware: nie)
 
@@ -64,6 +71,13 @@ class PacketPump(
             if (silentPackets < silentLimit) {
                 Protocol.writeAudioHeader(packet, senderId, frameIndex, sampleRate)
                 send(packet, Protocol.HEADER_BYTES + read)
+                // Alle 2 s sagen, wer wir sind (nur während Ton läuft; ältere Firmware ignoriert es)
+                val nowMs = System.currentTimeMillis()
+                if (deviceId != 0L && nowMs - lastHelloMs >= Protocol.HELLO_INTERVAL_MS) {
+                    lastHelloMs = nowMs
+                    val hello = Protocol.helloPacket(senderId, frameIndex, deviceId, deviceName, sampleRate)
+                    send(hello, hello.size)
+                }
             }
             frameIndex += read / Protocol.BYTES_PER_FRAME
 
@@ -108,6 +122,15 @@ class PacketPump(
                 return
             }
             if (packet.address != target?.address) continue
+            if (Protocol.isPauseRequest(packet.data, packet.length, senderId)) {
+                // Der Empfänger schickt die Bitte dreifach; einmal reagieren genügt
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastPauseMs > 1000) {
+                    lastPauseMs = nowMs
+                    runCatching { onPauseRequest?.invoke() }
+                }
+                continue
+            }
             val ranges = Protocol.parseNack(packet.data, packet.length, senderId)
             if (ranges != null) {
                 resend(ranges)
@@ -140,7 +163,8 @@ class PacketPump(
             }
             socket.send(DatagramPacket(wire, wireLength, destination))
             packetsSent++
-            if (length > Protocol.HEADER_BYTES) {
+            // Nur Audiopakete (Typ 0) zählen und für Nachforderungen aufheben; Hello und Stop nicht
+            if (length > Protocol.HEADER_BYTES && data[5].toInt() == 0) {
                 lastAudioMs = System.currentTimeMillis()
                 synchronized(history) {
                     val slot = history[historyNext]

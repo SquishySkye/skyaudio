@@ -42,11 +42,20 @@ class AudioCrypto {
   // Wiederholungsschutz je Stream: höchster gesehener Zähler und ein Bitfeld der 1024 davor. So groß, damit
   // nachgeforderte Pakete (bis ~1 s alt) noch angenommen werden, ein zweites Mal aber nicht.
   static constexpr uint32_t kReplayWindow = 1024;
-  uint32_t replaySender_ = 0;
-  uint64_t replaySession_ = 0;
-  uint32_t replayHighest_ = 0;
-  uint64_t replaySeen_[kReplayWindow / 64] = {};
-  bool replayValid_ = false;
+  // Je Stream ein eigenes Fenster: Mit mehreren Sendern gleichzeitig würde ein gemeinsames Fenster bei jedem
+  // Paketwechsel neu beginnen und so wiederholte Pakete durchlassen. Neue Streams ersetzen den am längsten
+  // unbenutzten Eintrag.
+  static constexpr int kReplayStreams = 8;
+  struct ReplayWindow {
+    uint32_t sender = 0;
+    uint64_t session = 0;
+    uint32_t highest = 0;
+    uint32_t lastUse = 0;   // laufende Nummer der letzten Benutzung (für "am längsten unbenutzt")
+    bool valid = false;
+    uint64_t seen[kReplayWindow / 64] = {};
+  };
+  ReplayWindow windows_[kReplayStreams];
+  uint32_t useCounter_ = 0;
 };
 
 }  // namespace skyaudio

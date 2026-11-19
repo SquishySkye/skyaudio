@@ -242,6 +242,15 @@ class Service:
         for line in sender.stdout:
             if line.strip() == "link down":
                 self.on_link_lost()
+            elif line.strip() == "pause":
+                self.on_pause_request()
+
+    def on_pause_request(self) -> None:
+        """Der Empfänger spielt ein anderes Gerät mit Vorrang und bittet um Pause (Einstellung "pausieren")."""
+        if default_sink() != SINK_NAME:
+            return  # Ton geht gerade gar nicht zum Empfänger: hier nichts anhalten
+        paused = pause_playing_media()
+        print("skyaudiod: Empfänger bittet um Pause, pausiert: " + (", ".join(paused) or "nichts"), file=sys.stderr, flush=True)
 
     def on_link_lost(self) -> None:
         """Empfänger antwortet nicht mehr, obwohl Ton läuft: Videos und Musik anhalten wie beim Kopfhörer-Abziehen.

@@ -30,19 +30,28 @@ bool AudioEngine::begin(const PinConfig& pins, const DspParams& params) {
   pins_ = pins;
   replyMutex_ = xSemaphoreCreateMutex();
 
-  // Ring bevorzugt im PSRAM: Er ist groß, und der Zugriff erfolgt ohnehin blockweise durch den Cache.
+  // Ein Ring je Spur, bevorzugt im PSRAM: groß, und der Zugriff erfolgt ohnehin blockweise durch den Cache.
+  // Mit PSRAM bis zu AudioCore::kMaxLanes Sender gleichzeitig (je 512 KB), ohne nur einer (64 KB intern).
+  StereoFrame* rings[AudioCore::kMaxLanes] = {};
+  int lanes = 0;
   uint32_t capacity = kRingFramesPsram;
-  void* ring = heap_caps_malloc(capacity * sizeof(StereoFrame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  usingPsram_ = ring != nullptr;
-  if (ring == nullptr) {
+  while (lanes < AudioCore::kMaxLanes) {
+    void* ring = heap_caps_malloc(capacity * sizeof(StereoFrame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (ring == nullptr) break;
+    rings[lanes++] = static_cast<StereoFrame*>(ring);
+  }
+  usingPsram_ = lanes > 0;
+  if (lanes == 0) {
     capacity = kRingFramesInternal;
-    ring = heap_caps_malloc(capacity * sizeof(StereoFrame), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    rings[0] = static_cast<StereoFrame*>(heap_caps_malloc(capacity * sizeof(StereoFrame), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (rings[0] == nullptr) {
+      log_e("Kein Speicher für den Audio-Puffer");
+      return false;
+    }
+    lanes = 1;
   }
-  if (ring == nullptr) {
-    log_e("Kein Speicher für den Audio-Puffer");
-    return false;
-  }
-  core_.init(static_cast<StereoFrame*>(ring), capacity);
+  core_.init(rings, capacity, lanes);
+  log_i("%d Empfangsspuren (gleichzeitige Sender)", lanes);
 
   DspParams clamped = params;
   clamped.latencyMs = min(clamped.latencyMs, core_.maxLatencyMs());
@@ -158,9 +167,10 @@ void AudioEngine::networkTask() {
       const AudioCrypto::Result opened = crypto_.open(packet, static_cast<size_t>(received), clearPacket, clearLength);
       if (opened == AudioCrypto::Result::Ok) {
         if (core_.onPacket(clearPacket, clearLength, millis()) == AudioCore::PacketResult::Accepted) {
-          sendFeedback(socketFd, clearPacket, source, sourceLength);
+          handleAccepted(socketFd, clearPacket, source);
         }
-        sendNacks(socketFd, source, sourceLength);
+        sendNacks(socketFd);
+        sendPauseRequests(socketFd);
       } else if (opened == AudioCrypto::Result::Rejected) {
         authFailures_.fetch_add(1, std::memory_order_relaxed);  // falsches Passwort, gefälscht oder zu alt
       }  // Duplicate: doppelte Nachlieferung, still verwerfen
@@ -172,43 +182,84 @@ void AudioEngine::networkTask() {
       continue;
     }
     if (core_.onPacket(packet, static_cast<size_t>(received), millis()) == AudioCore::PacketResult::Accepted) {
-      sendFeedback(socketFd, packet, source, sourceLength);
+      handleAccepted(socketFd, packet, source);
     }
-    sendNacks(socketFd, source, sourceLength);
+    sendNacks(socketFd);
+    sendPauseRequests(socketFd);
   }
 }
 
-// Fehlende Pakete beim Sender nachfordern. Ziel ist die Adresse des letzten Pakets, also der aktive Sender.
-void AudioEngine::sendNacks(int socketFd, const sockaddr_in& source, socklen_t sourceLength) {
-  NackRange ranges[kMaxNackRanges];
-  uint32_t senderId = 0;
-  const size_t count = core_.collectNacks(ranges, kMaxNackRanges, millis(), senderId);
-  if (count == 0 || senderId == 0) return;
-  uint8_t message[sizeof(NackHeader) + sizeof(ranges)];
-  const NackHeader header = {kMagicNack, kProtocolVersion, static_cast<uint8_t>(count), 0, senderId};
-  std::memcpy(message, &header, sizeof(header));
-  std::memcpy(message + sizeof(header), ranges, count * sizeof(NackRange));
-  sendto(socketFd, message, sizeof(header) + count * sizeof(NackRange), MSG_DONTWAIT,
-         reinterpret_cast<const sockaddr*>(&source), sourceLength);
+AudioEngine::Peer* AudioEngine::findPeer(uint32_t senderId) {
+  for (Peer& peer : peers_) {
+    if (peer.senderId == senderId) return &peer;
+  }
+  return nullptr;
 }
 
-// Einmal je Sekunde (und sofort bei einer Änderung) dem aktiven Sender sagen, wie groß seine Pakete sein sollen.
-void AudioEngine::sendFeedback(int socketFd, const uint8_t* packet, const sockaddr_in& source, socklen_t sourceLength) {
-  static uint32_t lastSentMs = 0;
-  static uint8_t lastMultiplier = 0;
-  static uint8_t lastBits = 0;
-  const uint8_t multiplier = core_.packMultiplier();
-  const uint8_t bits = core_.maxBits();
-  const uint32_t now = millis();
-  if (multiplier == lastMultiplier && bits == lastBits && now - lastSentMs < 1000) return;
-  lastSentMs = now;
-  lastMultiplier = multiplier;
-  lastBits = bits;
-
+// Angenommenes Audiopaket: Absender merken und ihm (einmal je Sekunde oder bei Änderung) sagen, wie groß seine
+// Pakete und wie fein die Bittiefe sein sollen.
+void AudioEngine::handleAccepted(int socketFd, const uint8_t* packet, const sockaddr_in& source) {
   PacketHeader header;
   std::memcpy(&header, packet, sizeof(header));
-  FeedbackPacket feedback = {kMagicFeedback, kProtocolVersion, multiplier, core_.stats().linkLevel, bits, header.senderId};
-  sendto(socketFd, &feedback, sizeof(feedback), MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&source), sourceLength);
+  const uint32_t now = millis();
+  Peer* peer = findPeer(header.senderId);
+  if (peer == nullptr) {
+    // Neuer Sender: den am längsten stillen Platz nehmen.
+    peer = &peers_[0];
+    for (Peer& candidate : peers_) {
+      if (candidate.senderId == 0 || static_cast<int32_t>(candidate.lastSeenMs - peer->lastSeenMs) < 0) peer = &candidate;
+      if (candidate.senderId == 0) break;
+    }
+    *peer = Peer{};
+    peer->senderId = header.senderId;
+  }
+  peer->address = source;  // Adresse kann wechseln (Handy springt zwischen Hotspot und Heimnetz)
+  peer->lastSeenMs = now;
+
+  const uint8_t multiplier = core_.packMultiplier(header.senderId);
+  const uint8_t bits = core_.maxBits(header.senderId);
+  if (multiplier == peer->lastMultiplier && bits == peer->lastBits && now - peer->lastFeedbackMs < 1000) return;
+  peer->lastFeedbackMs = now;
+  peer->lastMultiplier = multiplier;
+  peer->lastBits = bits;
+  FeedbackPacket feedback = {kMagicFeedback, kProtocolVersion, multiplier, core_.linkLevel(header.senderId), bits,
+                             header.senderId};
+  sendto(socketFd, &feedback, sizeof(feedback), MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&source), sizeof(source));
+}
+
+// Fehlende Pakete nachfordern: je Spur bei ihrem eigenen Sender.
+void AudioEngine::sendNacks(int socketFd) {
+  for (int lane = 0; lane < core_.laneCount(); ++lane) {
+    NackRange ranges[kMaxNackRanges];
+    uint32_t senderId = 0;
+    const size_t count = core_.collectNacks(lane, ranges, kMaxNackRanges, millis(), senderId);
+    if (count == 0 || senderId == 0) continue;
+    const Peer* peer = findPeer(senderId);
+    if (peer == nullptr) continue;
+    uint8_t message[sizeof(NackHeader) + sizeof(ranges)];
+    const NackHeader header = {kMagicNack, kProtocolVersion, static_cast<uint8_t>(count), 0, senderId};
+    std::memcpy(message, &header, sizeof(header));
+    std::memcpy(message + sizeof(header), ranges, count * sizeof(NackRange));
+    sendto(socketFd, message, sizeof(header) + count * sizeof(NackRange), MSG_DONTWAIT,
+           reinterpret_cast<const sockaddr*>(&peer->address), sizeof(peer->address));
+  }
+}
+
+// Ein anderes Gerät hat Vorrang und die Einstellung heißt "pausieren": den unterdrückten Sender bitten, seine
+// Wiedergabe anzuhalten. Dreimal geschickt, weil UDP verloren gehen kann; der Sender pausiert nur einmal.
+void AudioEngine::sendPauseRequests(int socketFd) {
+  uint32_t senders[AudioCore::kMaxLanes];
+  const int count = core_.takePauseRequests(senders, AudioCore::kMaxLanes);
+  for (int i = 0; i < count; ++i) {
+    const Peer* peer = findPeer(senders[i]);
+    if (peer == nullptr) continue;
+    const ControlPacket control = {kMagicControl, kProtocolVersion, kControlPause, 0, senders[i]};
+    for (int repeat = 0; repeat < 3; ++repeat) {
+      sendto(socketFd, &control, sizeof(control), MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&peer->address),
+             sizeof(peer->address));
+    }
+    log_i("Sender %08x um Pause gebeten", senders[i]);
+  }
 }
 
 void AudioEngine::audioTask() {

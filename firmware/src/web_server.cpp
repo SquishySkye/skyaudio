@@ -224,6 +224,31 @@ esp_err_t WebServer::handleStatus(httpd_req_t* request) {
   stream["linkLevel"] = stats.linkLevel;        // 0 gut, 1 mittel, 2 schwach
   stream["packMultiplier"] = stats.packMultiplier;
   stream["nackedFrames"] = audio_->core().nackedFrames();  // nachgeforderte Frames (fehlende Pakete)
+
+  // Alle gerade belegten Spuren (mehrere Geräte gleichzeitig), für die Karte "Quellen".
+  LaneInfo lanes[AudioCore::kMaxLanes];
+  const int laneCount = audio_->core().lanes(lanes, AudioCore::kMaxLanes);
+  JsonArray sources = document["sources"].to<JsonArray>();
+  static const char* const kRoles[] = {"normal", "vorrang", "leiser", "stumm", "pausiert"};
+  for (int i = 0; i < laneCount; ++i) {
+    const LaneInfo& lane = lanes[i];
+    JsonObject source = sources.add<JsonObject>();
+    char id[17];
+    snprintf(id, sizeof(id), "%08lx%08lx", static_cast<unsigned long>(lane.deviceId >> 32),
+             static_cast<unsigned long>(lane.deviceId & 0xFFFFFFFFu));
+    source["id"] = lane.deviceId == 0 ? "" : id;  // leer: Sender ohne Gerätekennung (ältere Version)
+    source["name"] = lane.name[0] != 0 ? lane.name : "Unbekanntes Gerät";
+    source["state"] = lane.state == StreamState::Playing ? "playing" : (lane.state == StreamState::Buffering ? "buffering" : "idle");
+    source["rate"] = lane.sampleRate;
+    source["bits"] = lane.format == static_cast<uint8_t>(SampleFormat::S32) ? 32
+                     : lane.format == static_cast<uint8_t>(SampleFormat::S24) ? 24 : 16;
+    source["level"] = lane.level;
+    source["gain"] = lane.gain;
+    source["role"] = kRoles[lane.role < 5 ? lane.role : 0];
+    source["fillMs"] = lane.fillFrames * 1000.0 / (lane.sampleRate ? lane.sampleRate : 48000);
+    source["underruns"] = lane.underruns;
+  }
+  document["maxSources"] = audio_->core().laneCount();
   stream["authFailed"] = audio_->authFailures();
   return sendJson(request, document);
 }

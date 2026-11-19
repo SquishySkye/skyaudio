@@ -80,8 +80,33 @@ constexpr uint32_t kFramesPerPacket = 120;
 
 enum class PacketType : uint8_t {
   Audio = 0,
-  Stop = 1,  // Sender beendet den Stream; das Gerät gibt die Sperre sofort frei
+  Stop = 1,   // Sender beendet den Stream; das Gerät gibt seinen Platz sofort frei
+  Hello = 2,  // Gerätekennung und Name (HelloPayload), etwa alle 2 s; ältere Firmware ignoriert es
 };
+
+// Nutzdaten eines Hello-Pakets (Typ 2, gleicher Kopf wie Audio, also mit Passwort auch verschlüsselt und damit
+// nicht fälschbar). Die Gerätekennung bleibt über Neustarts gleich (anders als senderId), daran hängen
+// Lautstärke und Vorrang je Gerät, die der Empfänger sich merkt.
+constexpr size_t kDeviceNameBytes = 32;
+struct HelloPayload {
+  uint64_t deviceId;               // zufällig beim ersten Start des Senders, dann gespeichert; 0 = unbekannt
+  char name[kDeviceNameBytes];     // UTF-8, mit Nullen aufgefüllt (nicht zwingend nullterminiert)
+};
+static_assert(sizeof(HelloPayload) == 40, "Wire-Format: Hello");
+
+// Steuerung Gerät → Sender: [SKYC][u8 Version][u8 Befehl][u16 frei][u32 senderId]
+// Befehl 1 = Pause: Ein anderes Gerät hat Vorrang, der Sender soll seine Wiedergabe anhalten (Medientaste Pause).
+// Sender ohne Unterstützung ignorieren die Meldung; dann bleibt es beim Stummschalten im Empfänger.
+constexpr uint32_t kMagicControl = 0x43594B53;  // "SKYC"
+constexpr uint8_t kControlPause = 1;
+struct ControlPacket {
+  uint32_t magic;
+  uint8_t version;
+  uint8_t command;
+  uint16_t reserved;
+  uint32_t senderId;
+};
+static_assert(sizeof(ControlPacket) == 12, "Wire-Format: Steuerung");
 
 enum class SampleFormat : uint8_t {
   S16 = 0,  // 16 Bit, 2 Byte je Kanal

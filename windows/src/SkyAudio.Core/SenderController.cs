@@ -18,6 +18,10 @@ namespace SkyAudio
         event Action LinkLost;
         /// <summary>Abgreifen gescheitert, z. B. Ausgabegerät abgezogen (aus einem Hintergrund-Thread).</summary>
         event Action<string> Failed;
+        /// <summary>Empfänger bittet um Pause, weil ein anderes Gerät Vorrang hat (aus einem Hintergrund-Thread).</summary>
+        event Action PauseRequested;
+        /// <summary>Gerätekennung und Name, die der Sender dem Empfänger meldet.</summary>
+        void SetIdentity(ulong deviceId, string name);
     }
 
     /// <summary>Was nur die jeweilige Plattform kann.</summary>
@@ -58,6 +62,7 @@ namespace SkyAudio
         private DateTime _lastVolumeChange = DateTime.MinValue;
         private bool _polling;
         private bool _problemIsLinkLoss; // nur "Verbindung verloren" erledigt sich, wenn das Gerät wieder antwortet
+        private DateTime _problemClearsAt = DateTime.MaxValue; // reine Hinweise (Pause wegen Vorrang) verschwinden von selbst
 
         public SenderController(AppSettings settings, string settingsPath, ISecretProtector secrets, IAudioSender audio,
             IPlatform platform, Action<Action> post,
@@ -73,6 +78,8 @@ namespace SkyAudio
             _search = search ?? (extra => Discovery.Search(extra));
             _getStatus = getStatus ?? (host => DeviceApi.GetStatusAsync(host));
             _audio.LinkLost += () => _post(OnLinkLost);
+            _audio.PauseRequested += () => _post(OnPauseRequested);
+            _audio.SetIdentity(EnsureDeviceId(), Environment.MachineName);
             _audio.Failed += message => _post(() => Fail("Ton konnte nicht abgegriffen werden: " + message));
             // Passwort vor dem Einschalten setzen, sonst gingen die ersten Pakete offen hinaus
             _audio.SetKey(AudioKey);
@@ -129,6 +136,11 @@ namespace SkyAudio
         public void Tick()
         {
             var now = DateTime.UtcNow;
+            if (now >= _problemClearsAt)
+            {
+                _problemClearsAt = DateTime.MaxValue;
+                Fail("");
+            }
             if (!_polling && (now - _lastPoll).TotalSeconds >= PollSeconds)
             {
                 _lastPoll = now;
@@ -308,6 +320,32 @@ namespace SkyAudio
             Raise();
         }
 
+        /// <summary>Gleichbleibende Kennung dieses PCs, beim ersten Start zufällig angelegt und gespeichert.</summary>
+        private ulong EnsureDeviceId()
+        {
+            if (!ulong.TryParse(_settings.DeviceId, System.Globalization.NumberStyles.HexNumber, null, out var id) || id == 0)
+            {
+                var bytes = new byte[8];
+                while (id == 0)
+                {
+                    System.Security.Cryptography.RandomNumberGenerator.Fill(bytes);
+                    id = BitConverter.ToUInt64(bytes, 0);
+                }
+                _settings.DeviceId = id.ToString("x16");
+                Save();
+            }
+            return id;
+        }
+
+        // Einstellung "pausieren" am Empfänger: Ein anderes Gerät hat Vorrang. Hinweis verschwindet nach 10 s.
+        private void OnPauseRequested()
+        {
+            _platform.PauseMedia();
+            Fail("Ein anderes Gerät hat am Empfänger Vorrang, Wiedergabe pausiert.");
+            _problemIsLinkLoss = true;
+            _problemClearsAt = DateTime.UtcNow.AddSeconds(10);
+        }
+
         private void OnLinkLost()
         {
             if (!PauseOnLoss || !Enabled) return;
@@ -320,6 +358,7 @@ namespace SkyAudio
         {
             Problem = message;
             _problemIsLinkLoss = false;
+            _problemClearsAt = DateTime.MaxValue;
             Raise();
         }
 

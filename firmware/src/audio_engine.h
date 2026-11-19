@@ -44,8 +44,23 @@ class AudioEngine {
   static void networkTaskEntry(void* self);
   static void audioTaskEntry(void* self);
   void networkTask();
-  void sendFeedback(int socketFd, const uint8_t* packet, const struct sockaddr_in& source, socklen_t sourceLength);
-  void sendNacks(int socketFd, const struct sockaddr_in& source, socklen_t sourceLength);
+  void handleAccepted(int socketFd, const uint8_t* packet, const struct sockaddr_in& source);
+  void sendNacks(int socketFd);
+  void sendPauseRequests(int socketFd);
+
+  // Adresse und Rückmeldestand je Sender (nur Netzwerk-Task). Mit mehreren Sendern gleichzeitig muss jede
+  // Rückmeldung, Nachforderung und Pausenbitte an den richtigen Absender gehen.
+  struct Peer {
+    uint32_t senderId = 0;
+    struct sockaddr_in address;
+    uint32_t lastSeenMs = 0;
+    uint32_t lastFeedbackMs = 0;
+    uint8_t lastMultiplier = 0;
+    uint8_t lastBits = 0;
+  };
+  static constexpr int kMaxPeers = 8;
+  Peer peers_[kMaxPeers];
+  Peer* findPeer(uint32_t senderId);
   void audioTask();
 
   bool startI2s(uint32_t sampleRate);

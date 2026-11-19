@@ -22,6 +22,33 @@ object Protocol {
     const val MAGIC_FEEDBACK = 0x46594B53   // "SKYF": Gerät meldet Paketfaktor (1 = klein, 2 = doppelt groß)
     const val MAX_PACK = 2
     const val MAGIC_NACK = 0x4E594B53       // "SKYN": Gerät fordert fehlende Pakete nach
+    const val MAGIC_CONTROL = 0x43594B53    // "SKYC": Gerät bittet um Pause (ein anderes hat Vorrang)
+    const val CONTROL_PAUSE = 1
+    const val NAME_BYTES = 32
+    const val HELLO_INTERVAL_MS = 2000L
+
+    /** true, wenn das Paket eine Pausenbitte an [senderId] ist. */
+    fun isPauseRequest(data: ByteArray, length: Int, senderId: Int): Boolean {
+        if (length < 12) return false
+        val buffer = ByteBuffer.wrap(data, 0, length).order(ByteOrder.LITTLE_ENDIAN)
+        return buffer.getInt(0) == MAGIC_CONTROL && buffer.getInt(8) == senderId && data[5].toInt() == CONTROL_PAUSE
+    }
+
+    /**
+     * Hello: Gerätekennung (bleibt über Neustarts gleich) und Name, damit der Empfänger Lautstärke und Vorrang
+     * je Gerät zuordnen kann. Gleicher Kopf wie Audio (Typ 2), wird also mit Passwort mitverschlüsselt.
+     */
+    fun helloPacket(senderId: Int, frameIndex: Int, deviceId: Long, name: String, sampleRate: Int = SAMPLE_RATE): ByteArray {
+        val packet = ByteArray(HEADER_BYTES + 8 + NAME_BYTES)
+        writeHeader(packet, TYPE_HELLO, senderId, frameIndex, sampleRate)
+        ByteBuffer.wrap(packet, HEADER_BYTES, 8).order(ByteOrder.LITTLE_ENDIAN).putLong(deviceId)
+        // UTF-8, höchstens 32 Byte, ohne ein Zeichen mittendrin abzuschneiden
+        var cut = name.length
+        var bytes = name.toByteArray(Charsets.UTF_8)
+        while (bytes.size > NAME_BYTES && cut > 0) bytes = name.substring(0, --cut).toByteArray(Charsets.UTF_8)
+        System.arraycopy(bytes, 0, packet, HEADER_BYTES + 8, bytes.size)
+        return packet
+    }
 
     /** Lücken (erster Frame, Anzahl) aus einer Nachforderung an [senderId]; sonst null. */
     fun parseNack(data: ByteArray, length: Int, senderId: Int): List<Pair<Int, Int>>? {
@@ -44,6 +71,7 @@ object Protocol {
     private const val VERSION: Byte = 1
     private const val TYPE_AUDIO: Byte = 0
     private const val TYPE_STOP: Byte = 1
+    private const val TYPE_HELLO: Byte = 2
     private const val FORMAT_S16: Byte = 0
     private const val CHANNELS: Byte = 2
 

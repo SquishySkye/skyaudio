@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Wellen über einem Punkt: dasselbe Motiv wie Tray-Symbol unter Windows und Tabler "cast" in Noctalia. -->
+<!-- App-Symbol: Lautsprecher (Hoch- und Tieftöner), der Ton aussendet. Vorlage: design/skyaudio-icon.svg -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#74C7EC" android:pathData="M54,70m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
-    <path android:strokeColor="#74C7EC" android:strokeWidth="6" android:strokeLineCap="round" android:pathData="M40,56a20,20 0,0 1,28 0" />
-    <path android:strokeColor="#89DCEB" android:strokeWidth="6" android:strokeLineCap="round" android:pathData="M30,45a34,34 0,0 1,48 0" />
+    <path android:fillColor="#1E1E2E" android:pathData="M35,29h16a8,8 0,0 1,8 8v34a8,8 0,0 1,-8 8h-16a8,8 0,0 1,-8 -8v-34a8,8 0,0 1,8 -8z" />
+    <path android:fillColor="#89DCEB" android:pathData="M43,42m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <path android:fillColor="#74C7EC" android:pathData="M43,62m-11,0a11,11 0,1 1,22 0a11,11 0,1 1,-22 0" />
+    <path android:fillColor="#1E1E2E" android:pathData="M43,62m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
+    <path android:strokeColor="#1E1E2E" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M66,47A10,10 0,0 1,66 63" />
+    <path android:strokeColor="#1E1E2E" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M72,40A20,20 0,0 1,72 70" />
 </vector>

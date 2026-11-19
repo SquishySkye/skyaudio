@@ -147,6 +147,20 @@ public class ControllerTests : IDisposable
     }
 
     [Fact]
+    public void PauseRequestPausesMediaAndKeepsDeviceId()
+    {
+        var (controller, audio, platform) = Create(new AppSettings { Host = "192.168.2.161", Enabled = true });
+        Assert.NotEqual(0UL, audio.DeviceId);
+        Assert.Equal(Environment.MachineName, audio.DeviceName);
+        audio.RaisePauseRequested();
+        Assert.Equal(1, platform.Pauses);
+        Assert.Contains("Vorrang", controller.Problem);
+        // Kennung bleibt über Neustarts gleich (gespeichert)
+        var (_, again, _) = Create(AppSettings.Load(SettingsPath));
+        Assert.Equal(audio.DeviceId, again.DeviceId);
+    }
+
+    [Fact]
     public async Task PollDoesNotOverwriteVolumeWhileUserMovesSlider()
     {
         var (controller, _, _) = Create(new AppSettings { Host = "127.0.0.1" });

@@ -7,6 +7,57 @@ namespace skyaudio {
 
 namespace {
 
+// 64-Bit-Gerätekennung als 16 Hex-Zeichen (für JSON und die Weboberfläche).
+String deviceIdText(uint64_t id) {
+  char text[17];
+  snprintf(text, sizeof(text), "%08lx%08lx", static_cast<unsigned long>(id >> 32), static_cast<unsigned long>(id & 0xFFFFFFFFu));
+  return String(text);
+}
+
+uint64_t parseDeviceId(const char* text) {
+  if (text == nullptr) return 0;
+  return strtoull(text, nullptr, 16);
+}
+
+// "mix": {"mode", "priority", "fadeMs", "devices": [...] (ersetzt alle) | "device": {...} (eines ändern/anlegen)}
+void applyMixChanges(JsonObjectConst mix, DspParams& dsp) {
+  if (mix.isNull()) return;
+  if (mix["mode"].is<int>()) dsp.mixMode = static_cast<uint8_t>(constrain(mix["mode"].as<int>(), 0, 3));
+  if (mix["priority"].is<const char*>()) dsp.priorityDevice = parseDeviceId(mix["priority"].as<const char*>());
+  if (mix["fadeMs"].is<int>()) dsp.fadeMs = static_cast<uint16_t>(constrain(mix["fadeMs"].as<int>(), 0, 3000));
+
+  const auto store = [&dsp](JsonObjectConst entry) {
+    const uint64_t id = parseDeviceId(entry["id"].as<const char*>());
+    if (id == 0) return;
+    // Vorhandenen Eintrag ändern, sonst einen freien nehmen, sonst den ersten überschreiben.
+    DspParams::DeviceVolume* slot = nullptr;
+    for (auto& device : dsp.deviceVolumes) {
+      if (device.deviceId == id) slot = &device;
+    }
+    for (auto& device : dsp.deviceVolumes) {
+      if (slot == nullptr && device.deviceId == 0) slot = &device;
+    }
+    if (slot == nullptr) slot = &dsp.deviceVolumes[0];
+    slot->deviceId = id;
+    if (entry["volume"].is<float>()) slot->volume = constrain(entry["volume"].as<float>(), 0.f, 1.f);
+    if (entry["name"].is<const char*>()) {
+      strncpy(slot->name, entry["name"].as<const char*>(), kDeviceNameBytes);
+      slot->name[kDeviceNameBytes] = 0;
+    }
+    if (entry["forget"].is<bool>() && entry["forget"].as<bool>()) *slot = DspParams::DeviceVolume{};
+  };
+  JsonArrayConst devices = mix["devices"];
+  if (!devices.isNull()) {
+    for (auto& device : dsp.deviceVolumes) device = DspParams::DeviceVolume{};
+    for (JsonObjectConst entry : devices) store(entry);
+  }
+  if (!mix["device"].isNull()) store(mix["device"]);
+}
+
+}  // namespace
+
+namespace {
+
 constexpr const char* kNvsNamespace = "skyaudio";
 constexpr const char* kNvsKey = "config";
 
@@ -89,6 +140,21 @@ void SettingsStore::serialize(JsonObject root, bool includeSecrets) {
   root["adaptivePackets"] = dsp.adaptivePackets;
   root["linkPriority"] = dsp.linkPriority;
   root["maxBits"] = dsp.maxBitsLimit;
+
+  // Mehrere Geräte: Verhalten, Vorranggerät und gemerkte Geräte mit eigener Lautstärke.
+  // Kennungen als Hex-Text: 64 Bit passen nicht verlustfrei in eine JavaScript-Zahl.
+  JsonObject mix = root["mix"].to<JsonObject>();
+  mix["mode"] = dsp.mixMode;
+  mix["priority"] = dsp.priorityDevice == 0 ? String("") : deviceIdText(dsp.priorityDevice);
+  mix["fadeMs"] = dsp.fadeMs;
+  JsonArray devices = mix["devices"].to<JsonArray>();
+  for (const auto& device : dsp.deviceVolumes) {
+    if (device.deviceId == 0) continue;
+    JsonObject entry = devices.add<JsonObject>();
+    entry["id"] = deviceIdText(device.deviceId);
+    entry["name"] = device.name;
+    entry["volume"] = device.volume;
+  }
 
   JsonObject eq = root["eq"].to<JsonObject>();
   eq["on"] = dsp.eqEnabled;
@@ -180,6 +246,7 @@ bool SettingsStore::mergeJson(JsonObjectConst changes) {
     const int bits = changes["maxBits"].as<int>();
     dsp.maxBitsLimit = static_cast<uint8_t>(bits <= 16 ? 16 : (bits <= 24 ? 24 : 32));
   }
+  applyMixChanges(changes["mix"], dsp);
   if (changes["surroundRoom"].is<float>()) dsp.surroundRoom = clampFloat(changes["surroundRoom"].as<float>(), 0.f, 1.f);
   if (changes["latencyMs"].is<int>()) {
     dsp.latencyMs = static_cast<uint32_t>(constrain(changes["latencyMs"].as<int>(), 5, 800));

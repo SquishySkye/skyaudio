@@ -20,6 +20,11 @@ namespace SkyAudio
         private const byte ProtocolVersion = 1;
         private const byte TypeAudio = 0;
         private const byte TypeStop = 1;
+        private const byte TypeHello = 2;          // Gerätekennung + Name (Lautstärke und Vorrang je Gerät am Empfänger)
+        private const uint MagicControl = 0x43594B53; // "SKYC": Empfänger bittet um Pause, ein anderes Gerät hat Vorrang
+        private const byte ControlPause = 1;
+        private const int NameBytes = 32;
+        private const long HelloIntervalMs = 2000;
         private const byte FormatS16 = 0, FormatS24 = 1, FormatS32 = 2;
         private const int HeaderBytes = 20;
         private const int FramesPerPacket = 120;
@@ -78,6 +83,26 @@ namespace SkyAudio
         private long _lastFeedbackMs;  // 0 = vom aktuellen Ziel noch keine Rückmeldung
         /// <summary>Gerät antwortet seit 4 s nicht mehr, obwohl Ton gesendet wird. Nicht im UI-Thread.</summary>
         public event Action LinkLost;
+        /// <summary>Empfänger bittet um Pause (anderes Gerät hat Vorrang, Einstellung "pausieren"). Nicht im UI-Thread.</summary>
+        public event Action PauseRequested;
+
+        private ulong _deviceId;
+        private byte[] _deviceName = new byte[NameBytes];
+        private long _lastHelloMs = -HelloIntervalMs;
+        private long _lastPauseMs = -10000;
+
+        /// <summary>Gleichbleibende Gerätekennung und Name fürs Hello; ohne (0) schickt der Sender keins.</summary>
+        public void SetIdentity(ulong deviceId, string name)
+        {
+            _deviceId = deviceId;
+            var bytes = System.Text.Encoding.UTF8.GetBytes(name ?? "");
+            // Höchstens 32 Byte, ohne ein Zeichen mittendrin abzuschneiden
+            int cut = (name ?? "").Length;
+            while (bytes.Length > NameBytes && cut > 0) bytes = System.Text.Encoding.UTF8.GetBytes(name.Substring(0, --cut));
+            var padded = new byte[NameBytes];
+            Array.Copy(bytes, padded, bytes.Length);
+            _deviceName = padded;
+        }
 
         public PacketSender(int sampleRate)
         {
@@ -156,6 +181,16 @@ namespace SkyAudio
                 }
                 if (data.Length < 12 || BitConverter.ToUInt32(data, 8) != _senderId) continue;
                 uint magic = BitConverter.ToUInt32(data, 0);
+                if (magic == MagicControl && data[5] == ControlPause)
+                {
+                    // Der Empfänger schickt die Bitte dreifach; einmal reagieren genügt
+                    if (_clock.ElapsedMilliseconds - _lastPauseMs > 1000)
+                    {
+                        _lastPauseMs = _clock.ElapsedMilliseconds;
+                        try { PauseRequested?.Invoke(); } catch (Exception) { /* darf den Thread nicht beenden */ }
+                    }
+                    continue;
+                }
                 if (magic == MagicNack)
                 {
                     HandleNack(data, from);
@@ -260,6 +295,12 @@ namespace SkyAudio
                         int length = TakePacket(packet);
                         if (length == 0) break;
                         Send(packet, length);
+                        // Alle 2 s sagen, wer wir sind (verschlüsselt wie der Ton; ältere Firmware ignoriert es)
+                        if (_deviceId != 0 && _clock.ElapsedMilliseconds - _lastHelloMs >= HelloIntervalMs)
+                        {
+                            _lastHelloMs = _clock.ElapsedMilliseconds;
+                            SendHello();
+                        }
                     }
                 }
                 SendStop();
@@ -381,6 +422,15 @@ namespace SkyAudio
             {
                 // Netz gerade weg (z. B. WLAN-Wechsel): Der Ton läuft weiter ins Leere, bis es wiederkommt.
             }
+        }
+
+        private void SendHello()
+        {
+            var packet = new byte[HeaderBytes + 8 + NameBytes];
+            WriteHeader(packet, TypeHello, _frameIndex, _lastFormat);
+            BitConverter.GetBytes(_deviceId).CopyTo(packet, HeaderBytes); // Little Endian wie alle Windows-Rechner
+            Array.Copy(_deviceName, 0, packet, HeaderBytes + 8, NameBytes);
+            Send(packet, packet.Length);
         }
 
         private void SendStop()

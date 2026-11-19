@@ -30,6 +30,8 @@ namespace SkyAudio
         public string AudioKeyProtected { get; set; } = "";
         /// <summary>Bei Verbindungsverlust laufende Musik und Videos pausieren (wie beim Abziehen von Kopfhörern).</summary>
         public bool PauseOnLoss { get; set; } = true;
+        /// <summary>Gleichbleibende Gerätekennung (16 Hex-Zeichen) für den Empfänger: Lautstärke und Vorrang je Gerät.</summary>
+        public string DeviceId { get; set; } = "";
 
         public static string DefaultPath() => Path.Combine(
             Environment.GetEnvironmentVariable("SKYAUDIO_HOME") is { Length: > 0 } home

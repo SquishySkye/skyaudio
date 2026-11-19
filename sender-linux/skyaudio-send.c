@@ -9,6 +9,7 @@
 // Befehle auf stdin (zeilenweise):  host <IP> | host -  (kein Ziel) | key <Passwort> | key -  (unverschlüsselt) | quit
 //
 // Meldungen auf stdout (zeilenweise):  link down  (Gerät antwortet seit 4 s nicht, obwohl Ton läuft) | link up
+//   | pause  (Empfänger: ein anderes Gerät hat Vorrang, bitte die Wiedergabe anhalten)
 //
 // Das Audio-Passwort kommt bewusst nicht über die Befehlszeile: Die kann jeder Nutzer mit ps lesen.
 // Alternativ liest das Programm beim Start die Umgebungsvariable SKYAUDIO_KEY.
@@ -35,6 +36,7 @@
 #include <string.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -59,6 +61,11 @@
 #define SKY_VERSION 1
 #define SKY_TYPE_AUDIO 0
 #define SKY_TYPE_STOP 1
+#define SKY_TYPE_HELLO 2                // Gerätekennung + Name, damit der Empfänger Lautstärke und Vorrang je Gerät kennt
+#define SKY_MAGIC_CONTROL 0x43594B53u   // "SKYC": Empfänger bittet um Pause (anderes Gerät hat Vorrang)
+#define SKY_CONTROL_PAUSE 1
+#define SKY_NAME_BYTES 32
+#define HELLO_INTERVAL_MS 2000
 #define SKY_FORMAT_S16 0
 #define SKY_FORMAT_S24 1
 #define SKY_FORMAT_S32 2
@@ -138,6 +145,11 @@ struct app {
   // Funkverbindung weg (außer Reichweite, Akku leer, Tiefschlaf). Dann meldet der Sender "link down" auf stdout,
   // und der Dienst pausiert laufende Videos und Musik, statt sie ins Leere spielen zu lassen.
   atomic_llong last_audio_ms;     // zuletzt ein Audiopaket verschickt
+
+  // Gerätekennung (bleibt über Neustarts gleich, ~/.config/skyaudio/device-id) und Anzeigename (Rechnername)
+  uint64_t device_id;
+  char device_name[SKY_NAME_BYTES];
+  long long last_hello_ms;        // nur Sende-Thread
   atomic_llong last_feedback_ms;  // zuletzt ein SKYF vom Ziel; 0 = vom aktuellen Ziel noch keins
 };
 
@@ -247,9 +259,10 @@ static void send_packet(struct app *app, const uint8_t *packet, size_t payload_b
     // Nicht blockierend: Ist der Puffer voll, ist dieses Paket eh schon zu spät.
     if (length > 0) {
       sendto(app->socket_fd, data, length, MSG_DONTWAIT, (struct sockaddr *)&app->target, sizeof(app->target));
-      if (payload_bytes > 0) atomic_store(&app->last_audio_ms, now_ms());
-      // Audiopakete für Nachforderungen aufheben (Stop-Pakete nicht, die haben keinen Inhalt).
-      if (payload_bytes > 0 && app->history != NULL && length <= SKY_MAX_WIRE) {
+      const bool is_audio = ((const struct sky_header *)packet)->type == SKY_TYPE_AUDIO;
+      if (is_audio && payload_bytes > 0) atomic_store(&app->last_audio_ms, now_ms());
+      // Nur Audiopakete für Nachforderungen aufheben (Stop und Hello haben keinen Ton).
+      if (is_audio && payload_bytes > 0 && app->history != NULL && length <= SKY_MAX_WIRE) {
         struct sent_packet *slot = &app->history[app->history_next++ % HISTORY_PACKETS];
         const struct sky_header *header = (const struct sky_header *)packet;
         const uint32_t bytes_per_frame = (header->format == SKY_FORMAT_S32 ? 4u : header->format == SKY_FORMAT_S24 ? 3u : 2u) * SKY_CHANNELS;
@@ -264,6 +277,16 @@ static void send_packet(struct app *app, const uint8_t *packet, size_t payload_b
 }
 
 // --- Sende-Thread ---
+static void send_hello(struct app *app, uint32_t frame_index) {
+  uint8_t packet[sizeof(struct sky_header) + 8 + SKY_NAME_BYTES];
+  const struct sky_header header = {SKY_MAGIC_AUDIO, SKY_VERSION, SKY_TYPE_HELLO, SKY_FORMAT_S16, SKY_CHANNELS,
+                                    app->rate, app->sender_id, frame_index};
+  memcpy(packet, &header, sizeof(header));
+  memcpy(packet + sizeof(header), &app->device_id, 8);
+  memcpy(packet + sizeof(header) + 8, app->device_name, SKY_NAME_BYTES);
+  send_packet(app, packet, 8 + SKY_NAME_BYTES);
+}
+
 static void send_stop_packet(struct app *app, uint32_t frame_index, uint8_t format) {
   const struct sky_header header = {SKY_MAGIC_AUDIO, SKY_VERSION, SKY_TYPE_STOP, format, SKY_CHANNELS,
                                     app->rate, app->sender_id, frame_index};
@@ -374,6 +397,12 @@ static void *sender_thread(void *userdata) {
       frame_index += frames;
 
       send_packet(app, packet, frames * wire_frame_bytes);
+
+      // Alle 2 s sagen, wer wir sind (verschlüsselt wie der Ton, also nicht fälschbar)
+      if (now_ms() - app->last_hello_ms >= HELLO_INTERVAL_MS) {
+        send_hello(app, frame_index);
+        app->last_hello_ms = now_ms();
+      }
     }
   }
   send_stop_packet(app, frame_index, last_format);
@@ -432,6 +461,19 @@ static void *feedback_thread(void *userdata) {
     uint32_t magic, sender_id;
     memcpy(&magic, data, 4);
     memcpy(&sender_id, data + 8, 4);
+    if (magic == SKY_MAGIC_CONTROL && sender_id == app->sender_id && data[5] == SKY_CONTROL_PAUSE) {
+      // Empfänger: anderes Gerät hat Vorrang. Nur vom eigenen Ziel; der Dienst pausiert dann die Medien.
+      pthread_mutex_lock(&app->target_lock);
+      const bool from_target = app->has_target && from.sin_addr.s_addr == app->target.sin_addr.s_addr;
+      pthread_mutex_unlock(&app->target_lock);
+      static long long last_pause_ms = 0;  // der Empfänger schickt die Bitte dreifach
+      if (from_target && now_ms() - last_pause_ms > 1000) {
+        last_pause_ms = now_ms();
+        printf("pause\n");
+        fflush(stdout);
+      }
+      continue;
+    }
     if (magic == SKY_MAGIC_NACK && sender_id == app->sender_id) {
       handle_nack(app, data, (size_t)length, &from);
       continue;
@@ -511,6 +553,39 @@ static void usage(void) {
                   "[--name NODE] [--description TEXT]\n");
 }
 
+// Gerätekennung aus ~/.config/skyaudio/device-id lesen, beim ersten Mal zufällig anlegen. Name = SKYAUDIO_NAME
+// oder der Rechnername. So erkennt der Empfänger den PC wieder und behält seine Lautstärke und seinen Vorrang.
+static void load_identity(struct app *app) {
+  const char *config = getenv("XDG_CONFIG_HOME");
+  const char *home = getenv("HOME");
+  char dir[512], path[600];
+  if (config != NULL && config[0] != 0) snprintf(dir, sizeof(dir), "%s/skyaudio", config);
+  else snprintf(dir, sizeof(dir), "%s/.config/skyaudio", home != NULL ? home : "/tmp");
+  snprintf(path, sizeof(path), "%s/device-id", dir);
+
+  FILE *file = fopen(path, "r");
+  unsigned long long id = 0;
+  if (file != NULL) {
+    if (fscanf(file, "%llx", &id) != 1) id = 0;
+    fclose(file);
+  }
+  while (id == 0) {
+    if (getrandom(&id, sizeof(id), 0) != sizeof(id)) id = ((unsigned long long)getpid() << 32) | (unsigned long long)time(NULL);
+    mkdir(dir, 0700);
+    file = fopen(path, "w");
+    if (file != NULL) {
+      fprintf(file, "%016llx\n", id);
+      fclose(file);
+    }
+  }
+  app->device_id = id;
+
+  memset(app->device_name, 0, sizeof(app->device_name));
+  const char *name = getenv("SKYAUDIO_NAME");
+  if (name != NULL && name[0] != 0) memcpy(app->device_name, name, strnlen(name, sizeof(app->device_name)));  // ohne Null am Ende erlaubt
+  else if (gethostname(app->device_name, sizeof(app->device_name) - 1) != 0) strcpy(app->device_name, "PC");
+}
+
 int main(int argc, char **argv) {
   static struct app app;
   const char *host = NULL;
@@ -543,6 +618,8 @@ int main(int argc, char **argv) {
   while (app.sender_id == 0) {
     if (getrandom(&app.sender_id, sizeof(app.sender_id), 0) != sizeof(app.sender_id)) app.sender_id = (uint32_t)getpid();
   }
+
+  load_identity(&app);
 
   app.socket_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
   if (app.socket_fd < 0) {

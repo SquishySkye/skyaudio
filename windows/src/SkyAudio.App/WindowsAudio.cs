@@ -29,6 +29,16 @@ internal sealed class WasapiAudioSender : IAudioSender
     public bool IsRunning => _capture != null;
     public event Action LinkLost;
     public event Action<string> Failed;
+    public event Action PauseRequested;
+    private ulong _deviceId;
+    private string _deviceName = "";
+
+    public void SetIdentity(ulong deviceId, string name)
+    {
+        _deviceId = deviceId;
+        _deviceName = name ?? "";
+        _sender?.SetIdentity(deviceId, _deviceName);
+    }
 
     /// <summary>Aktive Ausgabegeräte für die Auswahl "Ton abgreifen von".</summary>
     public static List<(string Id, string Name)> OutputDevices()
@@ -67,6 +77,8 @@ internal sealed class WasapiAudioSender : IAudioSender
         _sender.SetKey(_key);
         _sender.SetTarget(_target, _port);
         _sender.LinkLost += () => LinkLost?.Invoke();
+        _sender.PauseRequested += () => PauseRequested?.Invoke();
+        _sender.SetIdentity(_deviceId, _deviceName);
         _sender.Start();
         _capture.DataAvailable += OnData;
         _capture.RecordingStopped += OnStopped;

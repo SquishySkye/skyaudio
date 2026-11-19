@@ -16,6 +16,10 @@ internal sealed class ToneSender : IAudioSender
     public bool IsRunning => _running;
     public event Action LinkLost;
     public event Action<string> Failed { add { } remove { } } // ein Sinuston kann nicht scheitern
+    public event Action PauseRequested;
+    private ulong _deviceId;
+    private string _deviceName = "";
+    public void SetIdentity(ulong deviceId, string name) { _deviceId = deviceId; _deviceName = name; }
     public long PacketsSent => _sender?.PacketsSent ?? 0;
 
     public void Start(string captureDeviceId)
@@ -24,6 +28,8 @@ internal sealed class ToneSender : IAudioSender
         _sender.SetKey(_key);
         _sender.SetTarget(_target, _port);
         _sender.LinkLost += () => LinkLost?.Invoke();
+        _sender.PauseRequested += () => PauseRequested?.Invoke();
+        _sender.SetIdentity(_deviceId, _deviceName);
         _sender.Start();
         _running = true;
         _thread = new Thread(Run) { IsBackground = true };
@@ -86,6 +92,11 @@ internal sealed class RecordingSender : IAudioSender
     public int Starts;
     public event Action LinkLost;
     public event Action<string> Failed;
+    public event Action PauseRequested;
+    public ulong DeviceId;
+    public string DeviceName;
+    public void SetIdentity(ulong deviceId, string name) { DeviceId = deviceId; DeviceName = name; }
+    public void RaisePauseRequested() => PauseRequested?.Invoke();
     public void Start(string captureDeviceId) { IsRunning = true; CaptureId = captureDeviceId; Starts++; }
     public void Stop() => IsRunning = false;
     public void SetTarget(IPAddress address, int port) => Target = address;

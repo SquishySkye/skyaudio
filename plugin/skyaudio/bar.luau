@@ -9,7 +9,7 @@ local snapshot = noctalia.state.get("skyaudio_snapshot") or {}
 local function render()
   local device = snapshot.device or {}
   local sending = snapshot.enabled == true and snapshot.reachable == true
-  local glyph = snapshot.enabled == true and "broadcast" or "broadcast-off"
+  local glyph = snapshot.enabled == true and "device-speaker" or "device-speaker-off"  -- wie das App-Symbol: Lautsprecher
   if sending and device.muted == true then glyph = "volume-3" end
   barWidget.render(ui.row({ gap = 4, align = "center", paddingH = 4, paddingV = 2 }, {
     ui.glyph({ name = glyph, size = 16, color = sending and "primary" or "on_surface" }),

@@ -34,31 +34,43 @@ void AudioCrypto::setPassphrase(const String& passphrase) {
   mbedtls_gcm_free(&gcm_);
   mbedtls_gcm_init(&gcm_);
   enabled_ = wanted && mbedtls_gcm_setkey(&gcm_, MBEDTLS_CIPHER_ID_AES, key, kKeyBytes * 8) == 0;
-  replayValid_ = false;
+  for (ReplayWindow& window : windows_) window.valid = false;
   xSemaphoreGive(mutex_);
   mbedtls_platform_zeroize(key, sizeof(key));  // Schlüssel nicht im Stack liegen lassen
 }
 
 bool AudioCrypto::acceptCounter(uint32_t senderId, uint64_t session, uint32_t counter) {
-  // Neuer Stream (anderer Sender oder neuer Zufallsteil der Nonce): Fenster neu beginnen.
-  // Bitfeld als Ring über die Zählerwerte (nicht "bit" nennen: das ist ein Arduino-Makro): Bit (counter mod 1024) = "dieser Zähler kam schon".
-  const auto seenWord = [this](uint32_t value) -> uint64_t& { return replaySeen_[(value % kReplayWindow) / 64]; };
+  // Fenster dieses Streams suchen (Sender + Zufallsteil der Nonce); neu: den am längsten unbenutzten ersetzen.
+  ReplayWindow* window = nullptr;
+  ReplayWindow* oldest = &windows_[0];
+  for (ReplayWindow& candidate : windows_) {
+    if (candidate.valid && candidate.sender == senderId && candidate.session == session) {
+      window = &candidate;
+      break;
+    }
+    if (!candidate.valid || static_cast<int32_t>(candidate.lastUse - oldest->lastUse) < 0) oldest = &candidate;
+  }
+  // Bitfeld als Ring über die Zählerwerte (nicht "bit" nennen: das ist ein Arduino-Makro).
   const auto mask = [](uint32_t value) { return 1ull << (value % 64); };
-  if (!replayValid_ || senderId != replaySender_ || session != replaySession_) {
-    replaySender_ = senderId;
-    replaySession_ = session;
-    replayHighest_ = counter;
-    std::memset(replaySeen_, 0, sizeof(replaySeen_));
-    seenWord(counter) |= mask(counter);
-    replayValid_ = true;
+  if (window == nullptr) {
+    window = oldest;
+    window->sender = senderId;
+    window->session = session;
+    window->highest = counter;
+    std::memset(window->seen, 0, sizeof(window->seen));
+    window->valid = true;
+    window->lastUse = ++useCounter_;
+    window->seen[(counter % kReplayWindow) / 64] |= mask(counter);
     return true;
   }
-  const int32_t ahead = static_cast<int32_t>(counter - replayHighest_);
+  window->lastUse = ++useCounter_;
+  const auto seenWord = [window](uint32_t value) -> uint64_t& { return window->seen[(value % kReplayWindow) / 64]; };
+  const int32_t ahead = static_cast<int32_t>(counter - window->highest);
   if (ahead > 0) {
     // Plätze der übersprungenen Zähler freigeben (sie fallen aus dem Fenster bzw. sind noch nicht da gewesen).
     const uint32_t clear = std::min<uint32_t>(static_cast<uint32_t>(ahead), kReplayWindow);
-    for (uint32_t i = 1; i <= clear; ++i) seenWord(replayHighest_ + i) &= ~mask(replayHighest_ + i);
-    replayHighest_ = counter;
+    for (uint32_t i = 1; i <= clear; ++i) seenWord(window->highest + i) &= ~mask(window->highest + i);
+    window->highest = counter;
     seenWord(counter) |= mask(counter);
     return true;
   }

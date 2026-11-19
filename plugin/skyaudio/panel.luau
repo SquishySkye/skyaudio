@@ -211,7 +211,7 @@ render = function()
 
   panel.render(ui.column({ flexGrow = 1, gap = 10, align = "stretch", padding = 4 }, {
     ui.row({ gap = 8, align = "center" }, {
-      ui.glyph({ name = enabled and "cast" or "cast-off", size = 20, color = (enabled and reachable) and "primary" or "on_surface_variant" }),
+      ui.glyph({ name = enabled and "device-speaker" or "device-speaker-off", size = 20, color = (enabled and reachable) and "primary" or "on_surface_variant" }),
       ui.column({ flexGrow = 1, gap = 0 }, {
         ui.label({ text = (device and device.name) or "SkyAudio", fontWeight = "bold", fontSize = 18 }),
         hint(subtitle),

@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <chrono>
 #include <random>
+#include <string>
 #include <vector>
+#include <cstring>
 
 #include "../src/core/audio_core.h"
 
@@ -998,6 +1000,185 @@ void testNackRecoversLoss() {
   CHECK(retried >= 2 && retried <= 3, "offene Lücke %u-mal angefragt statt 2–3", retried);
 }
 
+
+// --------------------------------------------------------------------------------- Mehrere Sender
+
+// Kern mit mehreren Spuren (wie auf dem ESP mit PSRAM).
+struct MultiFixture {
+  std::vector<std::vector<StereoFrame>> rings;
+  std::vector<StereoFrame*> pointers;
+  AudioCore core;
+
+  explicit MultiFixture(DspParams params, int lanes = 3) {
+    for (int i = 0; i < lanes; ++i) rings.emplace_back(1 << 15);
+    for (auto& ring : rings) pointers.push_back(ring.data());
+    core.init(pointers.data(), 1 << 15, lanes);
+    core.setParams(params);
+  }
+};
+
+// Ein Sender im Zeitplan: schickt zwischen startS und endS ein Sinussignal (endS < 0 = bis zum Schluss).
+struct Scheduled {
+  uint32_t id;
+  uint64_t deviceId;
+  double hz;
+  double startS;
+  double endS;
+  uint32_t rate = kRate;
+  double amplitude = 0.4;
+  uint32_t sent = 0;
+};
+
+std::vector<uint8_t> helloPacket(uint32_t senderId, uint64_t deviceId, const char* name) {
+  std::vector<uint8_t> bytes(sizeof(PacketHeader) + sizeof(HelloPayload));
+  PacketHeader header{kMagicAudio, kProtocolVersion, static_cast<uint8_t>(PacketType::Hello), 0, 2, kRate, senderId, 0};
+  HelloPayload hello{};
+  hello.deviceId = deviceId;
+  std::strncpy(hello.name, name, kDeviceNameBytes);
+  std::memcpy(bytes.data(), &header, sizeof(header));
+  std::memcpy(bytes.data() + sizeof(header), &hello, sizeof(hello));
+  return bytes;
+}
+
+// Spielt alle Sender nach Zeitplan ab; Ausgabe = linker Kanal, onBlock(nowMs) für Prüfungen zwischendurch.
+template <typename OnBlock>
+std::vector<float> runSchedule(MultiFixture& f, std::vector<Scheduled>& senders, double seconds, OnBlock&& onBlock) {
+  std::vector<float> output;
+  std::vector<float> block(kBlock * 2);
+  for (uint64_t rendered = 0; rendered < static_cast<uint64_t>(seconds * kRate); rendered += kBlock) {
+    const double t = static_cast<double>(rendered) / kRate;
+    const uint32_t nowMs = static_cast<uint32_t>(t * 1000.0);
+    for (auto& s : senders) {
+      if (t < s.startS || (s.endS >= 0 && t >= s.endS)) continue;
+      // Hello wie ein echter Sender: am Anfang und dann etwa alle 2 s
+      if (s.sent == 0 || (nowMs % 2000) < 3) {
+        const auto hello = helloPacket(s.id, s.deviceId, ("Gerät " + std::to_string(s.id)).c_str());
+        f.core.onPacket(hello.data(), hello.size(), nowMs);
+      }
+      const auto due = static_cast<uint32_t>((t - s.startS) * s.rate);
+      while (s.sent + kFramesPerPacket <= due) {
+        std::vector<uint8_t> bytes(sizeof(PacketHeader) + kFramesPerPacket * 4);
+        PacketHeader header{kMagicAudio, kProtocolVersion, 0, 0, 2, s.rate, s.id, s.sent};
+        std::memcpy(bytes.data(), &header, sizeof(header));
+        auto* p = reinterpret_cast<int16_t*>(bytes.data() + sizeof(header));
+        for (uint32_t n = 0; n < kFramesPerPacket; ++n) {
+          const auto v = static_cast<int16_t>(std::lround(s.amplitude * 32767.0 * std::sin(2.0 * kPi * s.hz * (s.sent + n) / s.rate)));
+          p[2 * n] = v;
+          p[2 * n + 1] = v;
+        }
+        f.core.onPacket(bytes.data(), bytes.size(), nowMs);
+        s.sent += kFramesPerPacket;
+      }
+    }
+    f.core.render(block.data(), kBlock, nowMs);
+    for (uint32_t n = 0; n < kBlock; ++n) output.push_back(block[2 * n]);
+    onBlock(nowMs);
+  }
+  return output;
+}
+
+// Amplitude einer Frequenz im Ausschnitt [fromS, toS) (Goertzel), unabhängig von anderen Tönen im Signal.
+double toneAmplitude(const std::vector<float>& x, double hz, double fromS, double toS) {
+  const size_t from = static_cast<size_t>(fromS * kRate), to = std::min(x.size(), static_cast<size_t>(toS * kRate));
+  double re = 0.0, im = 0.0;
+  for (size_t i = from; i < to; ++i) {
+    re += x[i] * std::cos(2.0 * kPi * hz * i / kRate);
+    im -= x[i] * std::sin(2.0 * kPi * hz * i / kRate);
+  }
+  return 2.0 * std::hypot(re, im) / static_cast<double>(to - from);
+}
+
+DspParams mixParams(uint8_t mode, uint64_t priority = 0) {
+  DspParams p = Fixture::neutral();
+  p.mixMode = mode;
+  p.priorityDevice = priority;
+  p.fadeMs = 300;
+  return p;
+}
+
+void testMixAllDevices() {
+  std::printf("Mehrere Geräte: Mischen spielt alle gleichzeitig\n");
+  MultiFixture f(mixParams(0));
+  std::vector<Scheduled> senders = {{101, 0xA, 500.0, 0.0, -1}, {102, 0xB, 1300.0, 0.5, -1}};
+  const auto out = runSchedule(f, senders, 3.0, [](uint32_t) {});
+  const double a = toneAmplitude(out, 500.0, 2.0, 3.0), b = toneAmplitude(out, 1300.0, 2.0, 3.0);
+  std::printf("  500 Hz: %.3f, 1300 Hz: %.3f\n", a, b);
+  CHECK(std::fabs(a - 0.4) < 0.03 && std::fabs(b - 0.4) < 0.03, "a=%.3f b=%.3f", a, b);
+  LaneInfo lanes[4];
+  const int count = f.core.lanes(lanes, 4);
+  CHECK(count == 2, "Spuren: %d", count);
+  CHECK(count == 2 && std::string(lanes[0].name) == "Gerät 101" && lanes[1].deviceId == 0xB, "Name/Kennung fehlen");
+}
+
+void testNewestStreamWins() {
+  std::printf("Mehrere Geräte: Neuer Stream schaltet den alten stumm, danach kommt er zurück\n");
+  MultiFixture f(mixParams(2));
+  // A spielt von Anfang an, B von 1,0 bis 3,0 s
+  std::vector<Scheduled> senders = {{201, 0xA, 500.0, 0.0, -1}, {202, 0xB, 1300.0, 1.0, 3.0}};
+  const auto out = runSchedule(f, senders, 6.0, [](uint32_t) {});
+  const double aBefore = toneAmplitude(out, 500.0, 0.6, 1.0);
+  const double aDuring = toneAmplitude(out, 500.0, 2.0, 3.0), bDuring = toneAmplitude(out, 1300.0, 2.0, 3.0);
+  const double aAfter = toneAmplitude(out, 500.0, 5.3, 6.0);
+  std::printf("  A vorher %.3f, während B %.3f (B %.3f), danach %.3f\n", aBefore, aDuring, bDuring, aAfter);
+  CHECK(aBefore > 0.37 && aDuring < 0.01 && bDuring > 0.37 && aAfter > 0.37, "Vorrang-Wechsel stimmt nicht");
+  // Überblendung statt Sprung: kein Sample-Sprung größer als bei zwei gemischten Sinustönen möglich
+  float jump = 0.f;
+  for (size_t i = 1; i < out.size(); ++i) jump = std::max(jump, std::fabs(out[i] - out[i - 1]));
+  CHECK(jump < 0.12f, "Sprung %.3f", jump);
+}
+
+void testPriorityDeviceDucksOthers() {
+  std::printf("Mehrere Geräte: Vorranggerät macht die anderen leiser, auch wenn sie neuer sind\n");
+  MultiFixture f(mixParams(1, 0xA));
+  std::vector<Scheduled> senders = {{301, 0xA, 500.0, 0.0, -1}, {302, 0xB, 1300.0, 0.5, -1}};
+  const auto out = runSchedule(f, senders, 3.0, [](uint32_t) {});
+  const double a = toneAmplitude(out, 500.0, 2.0, 3.0), b = toneAmplitude(out, 1300.0, 2.0, 3.0);
+  std::printf("  Vorrang %.3f, anderes %.3f (erwartet 0,4 und 0,08)\n", a, b);
+  CHECK(std::fabs(a - 0.4) < 0.03 && std::fabs(b - 0.08) < 0.02, "a=%.3f b=%.3f", a, b);
+  LaneInfo lanes[4];
+  const int count = f.core.lanes(lanes, 4);
+  CHECK(count == 2 && lanes[0].role == 1 && lanes[1].role == 2, "Rollen %d/%d", lanes[0].role, lanes[1].role);
+}
+
+void testPauseRequestOnce() {
+  std::printf("Mehrere Geräte: Pausieren bittet den alten Sender genau einmal\n");
+  MultiFixture f(mixParams(3));
+  std::vector<Scheduled> senders = {{401, 0xA, 500.0, 0.0, -1}, {402, 0xB, 1300.0, 1.0, -1}};
+  std::vector<uint32_t> requests;
+  runSchedule(f, senders, 4.0, [&](uint32_t) {
+    uint32_t ids[4];
+    const int n = f.core.takePauseRequests(ids, 4);
+    for (int i = 0; i < n; ++i) requests.push_back(ids[i]);
+  });
+  CHECK(requests.size() == 1 && requests[0] == 401, "Pausenbitten: %zu", requests.size());
+}
+
+void testDeviceVolumeAndMixedRates() {
+  std::printf("Mehrere Geräte: Lautstärke je Gerät und 44,1 kHz neben 48 kHz\n");
+  DspParams p = mixParams(0);
+  p.deviceVolumes[0].deviceId = 0xB;
+  p.deviceVolumes[0].volume = 0.5f;  // kubisch: 0,125
+  MultiFixture f(p);
+  Scheduled b{502, 0xB, 1000.0, 0.3, -1};
+  b.rate = 44100;
+  std::vector<Scheduled> senders = {{501, 0xA, 500.0, 0.0, -1}, b};
+  const auto out = runSchedule(f, senders, 3.0, [](uint32_t) {});
+  const double a = toneAmplitude(out, 500.0, 2.0, 3.0), quiet = toneAmplitude(out, 1000.0, 2.0, 3.0);
+  std::printf("  48 kHz voll %.3f, 44,1 kHz halb (kubisch) %.3f, Ausgaberate %u\n", a, quiet, f.core.outputRate());
+  CHECK(f.core.outputRate() == 48000, "Rate %u", f.core.outputRate());
+  CHECK(std::fabs(a - 0.4) < 0.03 && std::fabs(quiet - 0.05) < 0.01, "a=%.3f leise=%.4f", a, quiet);
+}
+
+void testMoreSendersThanLanes() {
+  std::printf("Mehrere Geräte: Mehr Sender als Spuren werden abgewiesen, ohne die anderen zu stören\n");
+  MultiFixture f(mixParams(0), 2);
+  std::vector<Scheduled> senders = {{601, 1, 400.0, 0.0, -1}, {602, 2, 900.0, 0.2, -1}, {603, 3, 1700.0, 0.4, -1}};
+  const auto out = runSchedule(f, senders, 2.0, [](uint32_t) {});
+  CHECK(toneAmplitude(out, 1700.0, 1.0, 2.0) < 0.01, "dritter Sender hörbar");
+  CHECK(toneAmplitude(out, 400.0, 1.0, 2.0) > 0.37 && toneAmplitude(out, 900.0, 1.0, 2.0) > 0.37, "erste zwei fehlen");
+  CHECK(f.core.stats().rejectedPackets > 0, "keine Abweisung gezählt");
+}
+
 int main() {
   testTransparentLevel();
   testFormat24Bit();
@@ -1032,6 +1213,12 @@ int main() {
   testSurroundStableAndDecays();
   testSurroundToggleIsSmooth();
   testSurroundCost();
+  testMixAllDevices();
+  testNewestStreamWins();
+  testPriorityDeviceDucksOthers();
+  testPauseRequestOnce();
+  testDeviceVolumeAndMixedRates();
+  testMoreSendersThanLanes();
 
   if (failures > 0) {
     std::printf("\n%d Prüfungen fehlgeschlagen\n", failures);

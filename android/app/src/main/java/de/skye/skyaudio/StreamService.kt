@@ -131,13 +131,17 @@ class StreamService : Service() {
         val socket = DatagramSocket()
         socket.trafficClass = TOS_AUDIO
         // Audio-Passwort aus den App-Einstellungen; leer = unverschlüsselt wie bisher.
-        val audioKey = getSharedPreferences("skyaudio", Context.MODE_PRIVATE).getString("audioKey", "") ?: ""
-        val newPump = PacketPump(socket, sealer = if (audioKey.isEmpty()) null else PacketSealer(audioKey))
+        val preferences = getSharedPreferences("skyaudio", Context.MODE_PRIVATE)
+        val audioKey = preferences.getString("audioKey", "") ?: ""
+        val newPump = PacketPump(socket, sealer = if (audioKey.isEmpty()) null else PacketSealer(audioKey),
+            deviceId = deviceId(preferences), deviceName = deviceName())
         newPump.target = InetSocketAddress(host, port)
         // Wie beim Abziehen von Kopfhörern: Reißt die Verbindung ab, hält die gerade spielende App an.
         if (getSharedPreferences("skyaudio", Context.MODE_PRIVATE).getBoolean("pauseOnLoss", true)) {
-            newPump.onLinkLost = { pauseMedia() }
+            newPump.onLinkLost = { pauseMedia("Verbindung zum Empfänger verloren, Wiedergabe pausiert.") }
         }
+        // Einstellung "pausieren" am Empfänger: Ein anderes Gerät hat Vorrang
+        newPump.onPauseRequest = { pauseMedia("Ein anderes Gerät hat am Empfänger Vorrang, Wiedergabe pausiert.") }
         pump = newPump
         StreamState.error.value = null
         StreamState.running.value = true
@@ -202,11 +206,26 @@ class StreamService : Service() {
      * Pausiert die gerade spielende App (YouTube, Spotify …) wie die Pause-Taste eines Kopfhörers. Android leitet
      * die Taste an die aktive Mediensitzung weiter; spielt nichts, passiert nichts. Kommt aus dem Rückmelde-Thread.
      */
-    private fun pauseMedia() {
+    /** Gleichbleibende Kennung dieses Handys für den Empfänger (Lautstärke und Vorrang je Gerät). */
+    private fun deviceId(preferences: android.content.SharedPreferences): Long {
+        var id = preferences.getLong("deviceId", 0L)
+        if (id == 0L) {
+            while (id == 0L) id = java.security.SecureRandom().nextLong()
+            preferences.edit().putLong("deviceId", id).apply()
+        }
+        return id
+    }
+
+    /** Name, unter dem der Empfänger das Handy zeigt: Gerätename aus den Einstellungen, sonst das Modell. */
+    private fun deviceName(): String =
+        runCatching { android.provider.Settings.Global.getString(contentResolver, "device_name") }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+    private fun pauseMedia(message: String) {
         val audio = getSystemService(AudioManager::class.java)
         audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE))
         audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE))
-        StreamState.error.value = "Verbindung zum Empfänger verloren, Wiedergabe pausiert."
+        StreamState.error.value = message
     }
 
     private fun restorePhoneOutput() {

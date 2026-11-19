@@ -37,6 +37,10 @@ config = {
     "maxBits": 32,
     "ecoIdle": True,
     "ledMode": 1,  # Status-LED: 0 aus, 1 nur ohne Verbindung, 2 immer
+    # Mehrere Geräte: Modus 2 = andere stumm, Vorranggerät, Überblendzeit, gemerkte Geräte mit Lautstärke
+    "mix": {"mode": 2, "priority": "", "fadeMs": 400,
+            "devices": [{"id": "a1b2c3d4e5f60718", "name": "Arbeits-PC", "volume": 0.8},
+                        {"id": "0f1e2d3c4b5a6978", "name": "Laptop", "volume": 1.0}]},
     "sleepNoLinkMin": 5,
     "surroundRoom": 0.3,
     "eq": {"on": True, "preamp": 0, "bands": [4, 3, 1, 0, 0, 0, 0, 1, 2, 3]},
@@ -58,6 +62,13 @@ def status() -> dict:
         "maxLatencyMs": 917, "dspLoad": 33.0, "dspLoadPeak": 46.5,
         "battery": {"present": True, "volts": 3.87, "percent": 61, "fullOrCharging": False},
         "power": {"eco": False, "cpuMhz": 240},
+        "maxSources": 4,
+        "sources": [
+            {"id": "a1b2c3d4e5f60718", "name": "Arbeits-PC", "state": "playing", "rate": 48000, "bits": 24, "level": wave,
+             "gain": 0.0, "role": "stumm", "fillMs": 31.0, "underruns": 0},
+            {"id": "9988776655443322", "name": "Pixel von Sky", "state": "playing", "rate": 48000, "bits": 16, "level": 0.4,
+             "gain": 1.0, "role": "vorrang", "fillMs": 42.0, "underruns": 1},
+        ],
         "wifi": {"mode": "sta", "ip": "192.168.2.77", "ssid": "Heimnetz", "rssi": -58, "channel": 6, "apActive": False},
         "stream": {"state": "playing", "rate": 48000, "bits": 16, "sender": 1234, "packets": int(time.time() * 200) % 10**8,
                    "bytes": int(time.time() * 196000) % 2**31, "late": 2, "rejected": 0, "malformed": 0, "concealedFrames": 480,
@@ -118,7 +129,16 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
         log.append((self.path, body))
         if self.path in ("/api/config", "/api/volume"):
+            # "mix": {"device": {...}} legt ein gemerktes Gerät an oder ändert es (wie die Firmware)
+            device = (body.get("mix") or {}).pop("device", None)
             merge(config, body)
+            if device:
+                devices = config["mix"]["devices"]
+                known = next((d for d in devices if d["id"] == device["id"]), None)
+                if known is None:
+                    devices.append(device)
+                else:
+                    known.update(device)
         elif self.path == "/api/wifi/add":
             if body["ssid"] not in config["wifi"]["networks"]:
                 config["wifi"]["networks"].append(body["ssid"])

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SkyAudio</title>
-<!-- Tab-Symbol: Punkt mit zwei Funkbögen wie in Windows-App und Leiste; als SVG eingebettet, keine eigene Route nötig -->
-<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%231e1e2e'/%3E%3Cg%20fill='none'%20stroke='%2374c7ec'%20stroke-width='2.6'%20stroke-linecap='round'%3E%3Cpath%20d='M9.31%2018.98A9%209%200%200%201%2022.69%2018.98'/%3E%3Cpath%20d='M4.85%2014.96A15%2015%200%200%201%2027.15%2014.96'/%3E%3C/g%3E%3Ccircle%20cx='16'%20cy='25'%20r='2.8'%20fill='%2374c7ec'/%3E%3C/svg%3E">
+<!-- Tab-Symbol: Lautsprecher mit Schallwellen wie das App-Symbol (design/skyaudio-icon.svg), eingebettet -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%20108%20108%22%3E%3Cdefs%3E%3ClinearGradient%20id=%22sky%22%20x1=%220%22%20y1=%220%22%20x2=%221%22%20y2=%221%22%3E%3Cstop%20offset=%220%22%20stop-color=%22%2389B4FA%22/%3E%3Cstop%20offset=%221%22%20stop-color=%22%2374C7EC%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20width=%22108%22%20height=%22108%22%20rx=%2224%22%20fill=%22url%28%23sky%29%22/%3E%3Crect%20x=%2227%22%20y=%2229%22%20width=%2232%22%20height=%2250%22%20rx=%228%22%20fill=%22%231E1E2E%22/%3E%3Ccircle%20cx=%2243%22%20cy=%2242%22%20r=%225%22%20fill=%22%2389DCEB%22/%3E%3Ccircle%20cx=%2243%22%20cy=%2262%22%20r=%2211%22%20fill=%22%2374C7EC%22/%3E%3Ccircle%20cx=%2243%22%20cy=%2262%22%20r=%224.5%22%20fill=%22%231E1E2E%22/%3E%3Cg%20fill=%22none%22%20stroke=%22%231E1E2E%22%20stroke-width=%225%22%20stroke-linecap=%22round%22%3E%3Cpath%20d=%22M66%2047%20A10%2010%200%200%201%2066%2063%22/%3E%3Cpath%20d=%22M72%2040%20A20%2020%200%200%201%2072%2070%22/%3E%3C/g%3E%3C/svg%3E">
 <style>
 /* Farben der Noctalia-Palette, damit die Oberfläche zum Rest von SkyOS passt. */
 :root{--primary:#74c7ec;--secondary:#89b4fa;--tertiary:#89dceb;--error:#f38ba8;--surface:#1e1e2e;--variant:#313244;
@@ -74,6 +74,18 @@ button.icon{padding:4px 10px;min-height:32px}
 .meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--primary),var(--tertiary))}
 /* Keine CSS-Übergänge: Die Pegel kommen ~30-mal pro Sekunde, geglättet wird im Skript (animateMeters). */
 #eqBands{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:2px;margin:8px 0}
+.source{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;align-items:center;padding:10px;border-radius:12px;
+background:color-mix(in srgb,var(--surface) 60%,transparent)}
+.source.off{opacity:.6}
+.source .name{font-weight:600;overflow-wrap:anywhere}
+.source .meta{grid-column:1/-1;font-size:12px;color:var(--muted)}
+.source .vol{grid-column:1/-1;display:flex;gap:10px;align-items:center}
+.source .vol input{flex:1}
+.star{background:none;border:none;font-size:20px;line-height:1;min-height:32px;padding:0 4px;color:var(--muted);cursor:pointer}
+.star.on{color:var(--warn)}
+.chip{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--variant);color:var(--muted);white-space:nowrap}
+.chip.play{background:color-mix(in srgb,var(--primary) 25%,transparent);color:var(--on)}
+.chip.prio{background:color-mix(in srgb,var(--warn) 30%,transparent);color:var(--on)}
 .band{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;color:var(--muted)}
 .band input{writing-mode:vertical-lr;direction:rtl;width:28px;height:150px;margin:0}
 /* Senkrechte EQ-Regler: Rinne und Füllung laufen von unten nach oben, der Knopf sitzt mittig auf der Rinne. */
@@ -139,6 +151,33 @@ font-weight:600;transition:transform .35s cubic-bezier(.2,1.3,.4,1);max-width:90
       <input type="range" id="surroundRoom" min="0" max="100" step="5">
       <span class="value" id="surroundRoomValue"></span>
     </div>
+  </section>
+
+  <!-- Mehrere Geräte: wer gerade sendet, Lautstärke je Gerät, Vorrang und was beim Dazukommen passiert -->
+  <section class="card">
+    <h2>Quellen</h2>
+    <p class="note" id="sourcesHint"></p>
+    <div class="list" id="sourceList"></div>
+    <div class="row">
+      <label for="mixMode">Kommt ein Gerät dazu</label>
+      <select id="mixMode">
+        <option value="2">Die anderen stumm schalten</option>
+        <option value="3">Die anderen pausieren</option>
+        <option value="1">Die anderen leiser machen</option>
+        <option value="0">Alle gleichzeitig spielen</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="priorityDevice">Vorrang</label>
+      <select id="priorityDevice"></select>
+    </div>
+    <div class="row">
+      <label for="fadeMs">Überblenden</label>
+      <input type="range" id="fadeMs" min="0" max="2000" step="50">
+      <span class="value" id="fadeMsValue"></span>
+    </div>
+    <p class="note">Ohne Vorranggerät gewinnt immer der neueste Stream; hört er auf, kommen die anderen wieder. Mit Vorranggerät
+    gilt das nur, solange es spielt. „Pausieren“ hält die Wiedergabe am anderen Gerät an (PC, Handy, Windows-App).</p>
   </section>
 
   <section class="card">
@@ -372,6 +411,125 @@ function throttled(send, delayMs = 150) {
   };
 }
 
+// --- Quellen (mehrere Geräte) ---
+// Gemerkte Geräte aus der Konfiguration (Lautstärke, Name), laufende aus dem Status. Kennungen sind Hex-Text.
+const ROLE_TEXT = {vorrang: "Vorrang", leiser: "leiser", stumm: "stumm", pausiert: "pausiert"};
+let lastSources = [];
+
+function knownDevices() {
+  return (config && config.mix && config.mix.devices) || [];
+}
+
+function deviceVolume(id) {
+  const known = knownDevices().find(device => device.id === id);
+  return known ? known.volume : 1;
+}
+
+const sendDeviceVolume = {};
+function setDeviceVolume(id, name, volume) {
+  // Lokal sofort merken, damit die nächste Statusabfrage den Regler nicht zurückspringen lässt
+  if (!config.mix.devices) config.mix.devices = [];
+  let known = config.mix.devices.find(device => device.id === id);
+  if (!known) config.mix.devices.push(known = {id, name, volume});
+  known.volume = volume;
+  known.name = name;
+  if (!sendDeviceVolume[id]) {
+    sendDeviceVolume[id] = throttled(() => {
+      const entry = config.mix.devices.find(device => device.id === id);
+      saveConfig({mix: {device: {id, name: entry.name, volume: entry.volume}}});
+    });
+  }
+  sendDeviceVolume[id]();
+}
+
+function setPriority(id) {
+  config.mix.priority = id;
+  saveConfig({mix: {priority: id}}, id ? "Vorrang gesetzt" : "Kein Vorranggerät mehr");
+  renderSources(lastSources);
+  renderPriorityChoice();
+}
+
+function renderPriorityChoice() {
+  const select = $("priorityDevice");
+  const devices = new Map();
+  for (const device of knownDevices()) devices.set(device.id, device.name);
+  for (const source of lastSources) if (source.id) devices.set(source.id, source.name);
+  const wanted = (config && config.mix && config.mix.priority) || "";
+  if (wanted && !devices.has(wanted)) devices.set(wanted, "Gerät " + wanted.slice(-4));
+  const key = JSON.stringify([...devices]) + wanted;
+  if (select.dataset.key === key) return;  // unverändert: Auswahl nicht unter der Hand neu aufbauen
+  select.dataset.key = key;
+  select.innerHTML = "";
+  select.add(new Option("Keins (neuester Stream gewinnt)", ""));
+  for (const [id, name] of devices) select.add(new Option(name, id));
+  select.value = wanted;
+}
+
+// Liste aller Geräte: laufende zuerst, darunter gemerkte, die gerade nicht senden.
+function renderSources(sources) {
+  lastSources = sources || [];
+  const list = $("sourceList");
+  // Während ein Regler gezogen wird, nicht neu aufbauen (sonst springt er unter dem Finger weg)
+  if (list.contains(document.activeElement) && document.activeElement.type === "range") return;
+  const priority = (config && config.mix && config.mix.priority) || "";
+  const shown = [...lastSources];
+  for (const device of knownDevices()) {
+    if (!shown.some(source => source.id === device.id)) shown.push({id: device.id, name: device.name, offline: true});
+  }
+  list.innerHTML = "";
+  for (const source of shown) {
+    const item = document.createElement("div");
+    item.className = "source" + (source.offline ? " off" : "");
+    const star = document.createElement("button");
+    star.className = "star" + (source.id && source.id === priority ? " on" : "");
+    star.textContent = source.id && source.id === priority ? "★" : "☆";
+    star.title = source.id ? (source.id === priority ? "Vorrang entfernen" : "Diesem Gerät Vorrang geben") : "Sender zu alt für Vorrang";
+    star.setAttribute("aria-label", star.title);
+    star.disabled = !source.id;
+    star.addEventListener("click", () => setPriority(source.id === priority ? "" : source.id));
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = source.name;
+    const chip = document.createElement("span");
+    const role = ROLE_TEXT[source.role];
+    chip.className = "chip" + (source.role === "vorrang" ? " prio" : (!source.offline && !role ? " play" : ""));
+    chip.textContent = source.offline ? "nicht verbunden" : role || ({playing: "spielt", buffering: "puffert"}[source.state] || "bereit");
+    item.append(star, name, chip);
+    if (!source.offline) {
+      const meta = document.createElement("span");
+      meta.className = "meta";
+      meta.textContent = `${(source.rate / 1000).toFixed(1).replace(".", ",")} kHz · ${source.bits} Bit · Puffer ${source.fillMs.toFixed(0)} ms · Aussetzer ${source.underruns}`;
+      item.append(meta);
+    }
+    if (source.id) {
+      const row = document.createElement("div");
+      row.className = "vol";
+      const slider = document.createElement("input");
+      slider.type = "range";
+      slider.min = 0; slider.max = 100; slider.step = 1;
+      slider.value = Math.round(deviceVolume(source.id) * 100);
+      slider.setAttribute("aria-label", "Lautstärke " + source.name);
+      const value = document.createElement("span");
+      value.className = "value";
+      value.textContent = slider.value + " %";
+      slider.addEventListener("input", () => {
+        value.textContent = slider.value + " %";
+        setDeviceVolume(source.id, source.name, slider.value / 100);
+      });
+      row.append(slider, value);
+      item.append(row);
+      paintSlider(slider);
+    }
+    list.append(item);
+  }
+  const max = lastStatusMaxSources || 1;
+  $("sourcesHint").textContent = shown.length === 0
+    ? `Noch kein Gerät. Bis zu ${max} Geräte können gleichzeitig senden.`
+    : `Bis zu ${max} Geräte gleichzeitig. ★ = Vorrang, Regler = Lautstärke dieses Geräts.`;
+  renderPriorityChoice();
+}
+let lastStatusMaxSources = 0;
+
 // --- Schieberegler-Füllung ---
 // Die Rinne ist zwischen --a und --b gefüllt: bei Reglern mit negativem Bereich (Balance, EQ, Vorverstärkung)
 // vom Nullpunkt bis zum Wert, sonst vom Minimum bis zum Wert. CSS kann den Wert eines Reglers nicht selbst lesen.
@@ -591,6 +749,11 @@ function applyConfig() {
   $("pinMute").value = config.pins.mute;
   $("pinLed").value = config.pins.led;
   $("pinBattery").value = config.pins.battery ?? -1;
+  config.mix = config.mix || {mode: 2, priority: "", fadeMs: 400, devices: []};
+  $("mixMode").value = String(config.mix.mode ?? 2);
+  $("fadeMs").value = config.mix.fadeMs ?? 400;
+  $("fadeMsValue").textContent = $("fadeMs").value + " ms";
+  renderSources(lastSources);
   paintSliders();
 }
 
@@ -654,6 +817,8 @@ function formatRate(bytesPerSecond) {
 let lastAuthFailed = null;  // für die Warnung „falsches Audio-Passwort“
 function updateStatus(status) {
   $("title").textContent = status.name;
+  lastStatusMaxSources = status.maxSources || 1;
+  if (config) renderSources(status.sources || []);
   document.title = status.name;
   const stream = status.stream;
 
@@ -972,6 +1137,18 @@ function wire() {
     }
   });
   $("ecoIdle").addEventListener("change", () => saveConfig({ecoIdle: $("ecoIdle").checked}));
+  // Mehrere Geräte
+  $("mixMode").addEventListener("change", () => {
+    config.mix.mode = Number($("mixMode").value);
+    saveConfig({mix: {mode: config.mix.mode}});
+  });
+  $("priorityDevice").addEventListener("change", () => setPriority($("priorityDevice").value));
+  const sendFade = throttled(() => saveConfig({mix: {fadeMs: config.mix.fadeMs}}));
+  $("fadeMs").addEventListener("input", () => {
+    config.mix.fadeMs = Number($("fadeMs").value);
+    $("fadeMsValue").textContent = config.mix.fadeMs + " ms";
+    sendFade();
+  });
   $("ledMode").addEventListener("change", () => saveConfig({ledMode: Number($("ledMode").value)}));
   $("sleepNoLinkMin").addEventListener("change", () => saveConfig({sleepNoLinkMin: Number($("sleepNoLinkMin").value)}));
   $("audioKeyApply").addEventListener("click", async () => {
