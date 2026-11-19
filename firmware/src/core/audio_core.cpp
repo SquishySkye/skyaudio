@@ -164,6 +164,7 @@ int AudioCore::takePauseRequests(uint32_t* senderIds, int max) {
 // --- Einstellungen ---
 
 void AudioCore::setParams(const DspParams& params) {
+  linkPriority_.store(params.linkPriority > 2 ? 1 : params.linkPriority, std::memory_order_relaxed);
   for (int i = 0; i < laneCount_; ++i) lanes_[i].setParams(params);
   while (paramsLock_.test_and_set(std::memory_order_acquire)) {
     // Sperre wird nur für einen kurzen Kopiervorgang gehalten.
@@ -438,15 +439,22 @@ SKYAUDIO_HOT void AudioCore::render(float* out, uint32_t frames, uint32_t nowMs,
   // Fängt nach Ruhe ein Stream an, gibt er die Rate vor (Hi-Res: 88,2/96 kHz direkt, ohne Umrechnen); andere
   // Raten rechnet ihre Spur um. Nur der Zustand zählt, nicht ob ein Sender die Spur noch belegt: Sonst blieb
   // nach einem 48-kHz-Stream die Rate stehen, und ein folgender 96-kHz-Stream wurde heruntergerechnet.
+  //
+  // Zweiter Fall (dynamische Rate, siehe rate_policy.h): Schaltet der einzige Sender seine Rate um (96 ↔ 48 kHz),
+  // puffert seine Spur ohnehin neu und ist stumm. Dann zieht die Ausgabe mit, statt 48 kHz hochzurechnen oder
+  // 96 kHz ohne Tiefpass herunterzurechnen.
   bool anyActive = false;
   int firstActive = -1;
+  int activeCount = 0;
   for (int i = 0; i < laneCount_; ++i) {
     if (lanes_[i].state() != StreamState::Idle) {
       anyActive = true;
+      ++activeCount;
       if (firstActive < 0) firstActive = i;
     }
   }
-  if (anyActive && !anyActive_ && lanes_[firstActive].sourceRate() != ratePlaying_) {
+  const bool soleRebuffering = activeCount == 1 && lanes_[firstActive].state() == StreamState::Buffering;
+  if (anyActive && (!anyActive_ || soleRebuffering) && lanes_[firstActive].sourceRate() != ratePlaying_) {
     ratePlaying_ = lanes_[firstActive].sourceRate();
     outputRate_.store(ratePlaying_, std::memory_order_relaxed);
     eqNeedsConfigure_ = true;

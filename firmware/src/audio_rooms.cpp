@@ -57,6 +57,7 @@ void AudioEngine::setRoomGroup(const std::vector<String>& members, uint32_t grou
     next.push_back(member);
   }
   roomMembers_ = next;
+  roomHasMembers_.store(!roomMembers_.empty(), std::memory_order_relaxed);
   roomGroupId_ = groupId;
   roomDelayMs_ = delayMs;
   core_.roomTap().setGroup(groupId);
@@ -168,6 +169,7 @@ bool AudioEngine::handleRoomPacket(int socketFd, const uint8_t* packet, size_t l
         if (sameHost(it->address, source)) {
           leftMember_ = IPAddress(it->address.sin_addr.s_addr).toString();
           roomMembers_.erase(it);
+          roomHasMembers_.store(!roomMembers_.empty(), std::memory_order_relaxed);
           break;
         }
       }

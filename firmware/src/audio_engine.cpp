@@ -273,12 +273,22 @@ void AudioEngine::handleAccepted(int socketFd, const uint8_t* packet, const sock
 
   const uint8_t multiplier = core_.packMultiplier(header.senderId);
   const uint8_t bits = core_.maxBits(header.senderId);
-  if (multiplier == peer->lastMultiplier && bits == peer->lastBits && now - peer->lastFeedbackMs < 1000) return;
+  RatePolicy::Inputs inputs;
+  inputs.linkLevel = core_.linkLevel(header.senderId);
+  inputs.priority = core_.linkPriority();
+  inputs.activeLanes = core_.activeLaneCount();
+  inputs.roomLeader = core_.roomMode() == AudioCore::RoomMode::Leader && roomHasMembers_.load(std::memory_order_relaxed);
+  inputs.audioLoad = dspLoad_.load(std::memory_order_relaxed);
+  const uint32_t maxRate = peer->ratePolicy.update(inputs, now);
+  if (multiplier == peer->lastMultiplier && bits == peer->lastBits && maxRate == peer->lastMaxRate &&
+      now - peer->lastFeedbackMs < 1000) {
+    return;
+  }
   peer->lastFeedbackMs = now;
   peer->lastMultiplier = multiplier;
   peer->lastBits = bits;
-  FeedbackPacket feedback = {kMagicFeedback, kProtocolVersion, multiplier, core_.linkLevel(header.senderId), bits,
-                             header.senderId};
+  peer->lastMaxRate = maxRate;
+  FeedbackPacket feedback = {kMagicFeedback, kProtocolVersion, multiplier, inputs.linkLevel, bits, header.senderId, maxRate};
   sendto(socketFd, &feedback, sizeof(feedback), MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&source), sizeof(source));
 }
 

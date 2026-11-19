@@ -114,6 +114,8 @@ struct app {
   uint32_t rate;
   uint32_t max_bits;           // Obergrenze aus --bits (16, 24, 32)
   atomic_uint device_bits;     // was das Gerät gerade höchstens möchte (SKYF), sinkt bei schwachem Funk
+  atomic_uint device_max_rate; // höchste Rate laut Gerät (SKYF, ab Firmware mit Hi-Res-Anpassung), 0 = keine Angabe
+  atomic_uint wire_rate;       // Rate, mit der gerade gesendet wird (Senkenrate oder die Hälfte)
   uint32_t dither_state;       // Zufall für das Dithering beim Kürzen auf 16 Bit
   uint32_t sender_id;
 
@@ -292,11 +294,70 @@ static void send_packet(struct app *app, const uint8_t *packet, size_t payload_b
   pthread_mutex_unlock(&app->target_lock);
 }
 
+// --- Halbieren der Abtastrate (dynamische Rate) ---
+// Bittet das Gerät um weniger als die Senkenrate (z. B. 48 statt 96 kHz bei mittlerem Funk), rechnet der Sender
+// 2:1 herunter, statt die Senke neu anzulegen (das gäbe einen hörbaren Aussetzer in allen Programmen).
+// Tiefpass: Kaiser-gefensterter Sinc, 127 Stützstellen, Beta 12, Grenze bei der halben neuen Nyquist-Frequenz:
+// eben bis ~21 kHz (bei 96 → 48 kHz), ab ~27 kHz über 110 dB gedämpft. Jede zweite Stützstelle ist 0 (Halbband).
+#define DECIMATE_TAPS 127
+struct decimator {
+  float coefficients[DECIMATE_TAPS];
+  float history[2][DECIMATE_TAPS * 2];  // doppelt hintereinander, damit die Faltung ohne Modulo auskommt
+  int head;
+  bool ready;
+};
+
+static double bessel_i0(double x) {
+  double sum = 1.0, term = 1.0;
+  for (int k = 1; k < 40; k++) {
+    term *= (x / (2.0 * k)) * (x / (2.0 * k));
+    sum += term;
+  }
+  return sum;
+}
+
+static void decimator_init(struct decimator *d) {
+  const double beta = 12.0, center = (DECIMATE_TAPS - 1) / 2.0;
+  double sum = 0.0;
+  for (int k = 0; k < DECIMATE_TAPS; k++) {
+    const double t = k - center;
+    const double x = t / center;
+    const double window = bessel_i0(beta * sqrt(fmax(0.0, 1.0 - x * x))) / bessel_i0(beta);
+    const double sinc = t == 0.0 ? 0.5 : sin(M_PI * 0.5 * t) / (M_PI * t);  // Grenze 0,25 · Eingangsrate
+    d->coefficients[k] = (float)(sinc * window);
+    sum += sinc * window;
+  }
+  for (int k = 0; k < DECIMATE_TAPS; k++) d->coefficients[k] = (float)(d->coefficients[k] / sum);
+  memset(d->history, 0, sizeof(d->history));
+  d->head = 0;
+  d->ready = true;
+}
+
+// in: 2·frames Stereo-Frames (verschachtelt), out: frames Stereo-Frames
+static void decimate(struct decimator *d, const float *in, uint32_t frames, float *out) {
+  for (uint32_t n = 0; n < frames; n++) {
+    for (int step = 0; step < 2; step++) {
+      for (int c = 0; c < 2; c++) {
+        const float value = in[(2 * n + step) * 2 + c];
+        d->history[c][d->head] = value;
+        d->history[c][d->head + DECIMATE_TAPS] = value;
+      }
+      d->head = (d->head + 1) % DECIMATE_TAPS;
+    }
+    for (int c = 0; c < 2; c++) {
+      const float *h = &d->history[c][d->head];  // älteste zuerst
+      double acc = 0.0;
+      for (int k = 0; k < DECIMATE_TAPS; k++) acc += (double)d->coefficients[k] * h[k];
+      out[n * 2 + c] = (float)acc;
+    }
+  }
+}
+
 // --- Sende-Thread ---
 static void send_hello(struct app *app, uint32_t frame_index) {
   uint8_t packet[sizeof(struct sky_header) + 8 + SKY_NAME_BYTES];
   const struct sky_header header = {SKY_MAGIC_AUDIO, SKY_VERSION, SKY_TYPE_HELLO, SKY_FORMAT_S16, SKY_CHANNELS,
-                                    app->rate, app->sender_id, frame_index};
+                                    atomic_load(&app->wire_rate), app->sender_id, frame_index};
   memcpy(packet, &header, sizeof(header));
   memcpy(packet + sizeof(header), &app->device_id, 8);
   memcpy(packet + sizeof(header) + 8, app->device_name, SKY_NAME_BYTES);
@@ -305,7 +366,7 @@ static void send_hello(struct app *app, uint32_t frame_index) {
 
 static void send_stop_packet(struct app *app, uint32_t frame_index, uint8_t format) {
   const struct sky_header header = {SKY_MAGIC_AUDIO, SKY_VERSION, SKY_TYPE_STOP, format, SKY_CHANNELS,
-                                    app->rate, app->sender_id, frame_index};
+                                    atomic_load(&app->wire_rate), app->sender_id, frame_index};
   send_packet(app, (const uint8_t *)&header, 0);  // auch das Stop wird verschlüsselt, sonst wäre es fälschbar
 }
 
@@ -369,6 +430,8 @@ static void *sender_thread(void *userdata) {
   const uint32_t frame_bytes = RING_FRAME_BYTES;
   uint8_t packet[sizeof(struct sky_header) + SKY_MAX_PAYLOAD];
   float samples[SKY_MAX_PAYLOAD / 4 * 2];
+  float wide[SKY_MAX_PAYLOAD / 4 * 2 * 2];  // doppelt so viele Frames zum Halbieren der Rate
+  static struct decimator decimator;
   uint32_t frame_index = 0;
   uint8_t last_format = SKY_FORMAT_S16;
 
@@ -390,7 +453,18 @@ static void *sender_thread(void *userdata) {
       const uint32_t max_frames = SKY_MAX_PAYLOAD / wire_frame_bytes / 32 * 32;
       uint32_t frames = SKY_FRAMES_PER_PACKET * atomic_load(&app->pack_multiplier);
       if (frames > max_frames) frames = max_frames;
-      const uint32_t payload_bytes = frames * frame_bytes;  // so viel wird aus dem Ring gelesen
+      // Halbieren, wenn das Gerät weniger als die Senkenrate möchte (dynamische Rate, siehe decimate)
+      const uint32_t max_rate = atomic_load(&app->device_max_rate);
+      const bool halve = max_rate != 0 && app->rate > max_rate;
+      const uint32_t rate_now = halve ? app->rate / 2 : app->rate;
+      if (rate_now != atomic_load(&app->wire_rate)) {
+        atomic_store(&app->wire_rate, rate_now);
+        decimator.ready = false;  // Filter beim nächsten Halbieren frisch starten
+        fprintf(stderr, "skyaudio-send: sende jetzt mit %u Hz\n", rate_now);
+      }
+      if (halve && !decimator.ready) decimator_init(&decimator);
+      const uint32_t ring_frames = halve ? frames * 2 : frames;
+      const uint32_t payload_bytes = ring_frames * frame_bytes;  // so viel wird aus dem Ring gelesen
       uint32_t read_index;
       int32_t available = spa_ringbuffer_get_read_index(&app->ring, &read_index);
 
@@ -406,9 +480,14 @@ static void *sender_thread(void *userdata) {
 
       last_format = bits == 32 ? SKY_FORMAT_S32 : (bits == 24 ? SKY_FORMAT_S24 : SKY_FORMAT_S16);
       const struct sky_header header = {SKY_MAGIC_AUDIO, SKY_VERSION, SKY_TYPE_AUDIO, last_format, SKY_CHANNELS,
-                                        app->rate, app->sender_id, frame_index};
+                                        rate_now, app->sender_id, frame_index};
       memcpy(packet, &header, sizeof(header));
-      spa_ringbuffer_read_data(&app->ring, app->ring_data, RING_BYTES, read_index & RING_MASK, samples, payload_bytes);
+      if (halve) {
+        spa_ringbuffer_read_data(&app->ring, app->ring_data, RING_BYTES, read_index & RING_MASK, wide, payload_bytes);
+        decimate(&decimator, wide, frames, samples);
+      } else {
+        spa_ringbuffer_read_data(&app->ring, app->ring_data, RING_BYTES, read_index & RING_MASK, samples, payload_bytes);
+      }
       spa_ringbuffer_read_update(&app->ring, read_index + payload_bytes);
       quantize(app, samples, frames * SKY_CHANNELS, bits, packet + sizeof(header));
       frame_index += frames;
@@ -512,6 +591,12 @@ static void *feedback_thread(void *userdata) {
       // Höchste Bittiefe des Geräts (Byte 7). 0 = ältere Firmware ohne Angabe: dann bleibt es beim Start-Wert.
       const uint8_t bits = data[7];
       if (bits == 16 || bits == 24 || bits == 32) atomic_store(&app->device_bits, bits);
+      // Höchste Rate (Byte 12–15, neuere Firmware). Ältere schicken nur 12 Byte: dann keine Begrenzung.
+      if (length >= 16) {
+        uint32_t max_rate;
+        memcpy(&max_rate, data + 12, 4);
+        if (max_rate == 0 || (max_rate >= 44100 && max_rate <= 192000)) atomic_store(&app->device_max_rate, max_rate);
+      }
     }
   }
   return NULL;
@@ -638,6 +723,8 @@ int main(int argc, char **argv) {
   app.max_bits = (uint32_t)bits;
   // Bis das Gerät sich meldet: 24 Bit. Das versteht auch ältere Firmware, 32 Bit erst nach der Rückmeldung.
   atomic_store(&app.device_bits, 24);
+  atomic_store(&app.device_max_rate, 0);
+  atomic_store(&app.wire_rate, app.rate);
   app.dither_state = 0x9E3779B9u;
 
   // Kennung darf nie 0 sein, das reserviert der Empfänger für "kein Sender".

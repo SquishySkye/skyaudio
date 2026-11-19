@@ -13,6 +13,7 @@
 #include "audio_crypto.h"
 #include "core/audio_core.h"
 #include "core/room_sync.h"
+#include "core/rate_policy.h"
 #include "settings.h"
 
 namespace skyaudio {
@@ -95,6 +96,7 @@ class AudioEngine {
   uint32_t resendWindowMs_ = 0;               // Leiter: Begrenzung der Nachsendungen je 100 ms
   uint32_t resendInWindow_ = 0;
   std::atomic<uint32_t> roomResent_{0};       // Leiter: so viele Pakete nachgeschickt (Anzeige)
+  std::atomic<bool> roomHasMembers_{false};   // Leiter mit Folgern (für die Ratenwahl, ohne Sperre lesbar)
   // Verschlüsselt (falls Passwort) und schickt ein Raum-Tonpaket aus dem Paketring an target.
   bool sendRoomAudio(int fd, const uint8_t* data, size_t length, const sockaddr_in& target);
   void sendNacks(int socketFd);
@@ -109,6 +111,8 @@ class AudioEngine {
     uint32_t lastFeedbackMs = 0;
     uint8_t lastMultiplier = 0;
     uint8_t lastBits = 0;
+    uint32_t lastMaxRate = 0;
+    RatePolicy ratePolicy;  // welche Rate dieser Sender gerade schicken soll
   };
   static constexpr int kMaxPeers = 8;
   Peer peers_[kMaxPeers];

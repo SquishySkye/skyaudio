@@ -81,6 +81,13 @@ class AudioCore {
   uint8_t packMultiplier(uint32_t senderId = 0) const { return laneOf(senderId).packMultiplier(); }
   uint8_t maxBits(uint32_t senderId = 0) const { return laneOf(senderId).maxBits(); }
   uint8_t linkLevel(uint32_t senderId = 0) const { return laneOf(senderId).stats().linkLevel; }
+  // Für die Ratenwahl (RatePolicy): Priorität aus den Einstellungen und Zahl der Spuren mit laufendem Stream
+  uint8_t linkPriority() const { return linkPriority_.load(std::memory_order_relaxed); }
+  int activeLaneCount() const {
+    int count = 0;
+    for (int i = 0; i < laneCount_; ++i) count += lanes_[i].state() != StreamState::Idle ? 1 : 0;
+    return count;
+  }
 
   // Abtastrate, mit der der I2S-Ausgang gerade laufen muss.
   uint32_t outputRate() const { return outputRate_.load(std::memory_order_relaxed); }
@@ -164,6 +171,7 @@ class AudioCore {
   int leader_ = -1;               // Spur mit Vorrang, -1 = keine
   bool anyActive_ = false;        // lief im letzten Block irgendeine Spur (für die Wahl der Ausgaberate)
   std::atomic<uint32_t> outputRate_{48000};
+  std::atomic<uint8_t> linkPriority_{1};  // aus setParams, für linkPriority()
   uint32_t ratePlaying_ = 48000;
   // Pausenbitten an den Netzwerk-Task: je Spur der Sender, 0 = keine offen
   std::atomic<uint32_t> pauseRequest_[kMaxLanes] = {};

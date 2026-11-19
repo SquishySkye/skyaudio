@@ -43,8 +43,12 @@ struct FeedbackPacket {
   uint8_t linkLevel;
   uint8_t maxBits;  // Sender sollen höchstens so viele Bit schicken (früher "frei", 0 = keine Angabe)
   uint32_t senderId;
+  // Höchste Rate, die der Sender gerade schicken soll (48000 oder 96000, siehe core/rate_policy.h; Familie
+  // 44,1 kHz entsprechend 44100/88200). Neu angehängt: Ältere Sender lesen nur die ersten 12 Byte.
+  uint32_t maxRate;
 };
-static_assert(sizeof(FeedbackPacket) == 12, "Wire-Format: Rückmeldung muss genau 12 Byte groß sein");
+static_assert(sizeof(FeedbackPacket) == 16, "Wire-Format: Rückmeldung muss genau 16 Byte groß sein");
+constexpr size_t kFeedbackLegacyBytes = 12;  // Länge ohne maxRate (ältere Firmware)
 
 // Nachforderung Gerät → Sender: Diese Frames fehlen, bitte die Pakete dazu noch einmal schicken.
 //   [SKYN][u8 Version][u8 Anzahl 1..8][u16 frei][u32 senderId] + Anzahl × [u32 erster Frame][u32 Frames]

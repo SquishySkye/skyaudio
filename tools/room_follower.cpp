@@ -89,6 +89,9 @@ int main(int argc, char** argv) {
   SyncLane lane;
   RoomGapTracker gaps;  // Nachforderung wie im ESP-Folger (prüft so den Leiter-Teil auf echter Hardware)
   const bool useNack = std::getenv("NO_NACK") == nullptr;
+  // DROP=3: 3 % der Tonpakete absichtlich wegwerfen (Prüfung der Nachforderung, das echte WLAN verliert kaum etwas)
+  const int dropPercent = std::getenv("DROP") ? std::atoi(std::getenv("DROP")) : 0;
+  uint32_t dropState = 12345, dropped = 0;
   std::vector<StereoFrame> ring(1 << 15);
   lane.init(ring.data(), static_cast<uint32_t>(ring.size()));
 
@@ -151,6 +154,8 @@ int main(int argc, char** argv) {
       } else if (magic == kMagicRoomAudio && got >= static_cast<ssize_t>(sizeof(RoomAudioHeader)) && haveLeader) {
         RoomAudioHeader header;
         std::memcpy(&header, buffer, sizeof(header));
+        dropState = dropState * 1103515245u + 12345u;
+        if (dropPercent > 0 && (dropState >> 16) % 100 < static_cast<uint32_t>(dropPercent)) { ++dropped; continue; }
         std::vector<uint8_t> pcm;
         if ((header.flags & kRoomFlagSealed) != 0) {
           if (!encrypted || !openRoom(key, buffer, static_cast<size_t>(got), sizeof(header), pcm)) { ++rejected; continue; }
@@ -221,7 +226,7 @@ int main(int argc, char** argv) {
                                  percentile(rtts, 0), percentile(rtts, 0.5), clock.driftPpm());
   if (!margins.empty()) std::printf("Reserve bis zum Spielzeitpunkt: min %.1f / Median %.1f / 5 %% %.1f ms\n", percentile(margins, 0),
                                     percentile(margins, 0.5), percentile(margins, 0.05));
-  std::printf("Nachforderung %s: Lücken %u\n", useNack ? "an" : "aus", gaps.requested());
+  std::printf("Nachforderung %s: Lücken %u, absichtlich verworfen %u\n", useNack ? "an" : "aus", gaps.requested(), dropped);
   std::printf("Folger: eingerastet %s, Abweichung (letzte 10 s) Median %.2f ms, 95 %% %.2f ms, neu eingerastet %u×, verdeckt %u Frames\n",
               lane.locked() ? "ja" : "nein", percentile(errors, 0.5), std::max(std::fabs(percentile(errors, 0.05)), std::fabs(percentile(errors, 0.95))),
               lane.relocks(), lane.concealed());

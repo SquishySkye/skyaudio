@@ -16,6 +16,7 @@
 
 #include "../src/core/audio_core.h"
 #include "../src/core/chachapoly.h"
+#include "../src/core/rate_policy.h"
 
 using namespace skyaudio;
 
@@ -1497,6 +1498,73 @@ void testChainSinad() {
   CHECK(worst > 95.0, "SINAD bis 15 kHz nur %.1f dB", worst);
 }
 
+
+// Dynamische Rate: Regeln der RatePolicy und Wechsel mitten im Stream (Sender schaltet 96 → 48 → 96 kHz um).
+void testDynamicRate() {
+  std::printf("Dynamische Rate: Regeln und Wechsel mitten im Stream\n");
+  RatePolicy policy;
+  RatePolicy::Inputs good;
+  good.priority = 1;
+  CHECK(policy.update(good, 0) == 96000, "guter Funk: 96 kHz erwartet");
+  RatePolicy::Inputs medium = good;
+  medium.linkLevel = 1;
+  CHECK(policy.update(medium, 1000) == 48000, "mittlerer Funk, ausgewogen: 48 kHz erwartet");
+  CHECK(policy.update(good, 5000) == 48000, "zu früh wieder hoch");
+  CHECK(policy.update(good, 21500) == 96000, "nach 20 s ohne Grund wieder 96 kHz");
+  medium.priority = 2;
+  CHECK(policy.update(medium, 22000) == 96000, "Qualität hält 96 kHz bei mittlerem Funk");
+  RatePolicy::Inputs leader = good;
+  leader.roomLeader = true;
+  CHECK(policy.update(leader, 23000) == 48000, "Leiter mehrerer Räume: 48 kHz");
+
+  // Ein Sender wechselt seine Rate: Die Ausgabe zieht mit und der Ton bleibt sauber
+  MultiFixture f(mixParams(0));
+  std::vector<float> block(kBlock * 2);
+  double t = 0.0;
+  uint32_t sent = 0, currentRate = 96000;
+  double phaseFrames = 0.0;  // Fortschritt in Sekunden, damit der Ton über den Wechsel stetig bleibt
+  std::vector<uint32_t> seenRates;
+  std::vector<float> lastOut;
+  while (t < 9.0) {
+    const uint32_t nowMs = static_cast<uint32_t>(t * 1000.0);
+    const uint32_t wanted = t < 3.0 ? 96000 : (t < 6.0 ? 48000 : 96000);
+    if (wanted != currentRate) {
+      currentRate = wanted;
+      sent = 0;  // neue Rate: Sender zählt in der neuen Rate weiter (wie skyaudio-send beim Umschalten)
+      phaseFrames = t;
+    }
+    while (sent + kFramesPerPacket <= static_cast<uint32_t>((t - phaseFrames) * currentRate)) {
+      std::vector<uint8_t> bytes(sizeof(PacketHeader) + kFramesPerPacket * 4);
+      PacketHeader header{kMagicAudio, kProtocolVersion, 0, 0, 2, currentRate, 5, sent};
+      std::memcpy(bytes.data(), &header, sizeof(header));
+      auto* p = reinterpret_cast<int16_t*>(bytes.data() + sizeof(header));
+      for (uint32_t n = 0; n < kFramesPerPacket; ++n) {
+        p[2 * n] = p[2 * n + 1] = static_cast<int16_t>(std::lround(0.4 * 32767.0 * std::sin(2.0 * kPi * 1000.0 * (sent + n) / currentRate)));
+      }
+      f.core.onPacket(bytes.data(), bytes.size(), nowMs);
+      sent += kFramesPerPacket;
+    }
+    const uint32_t rate = f.core.outputRate();
+    if (seenRates.empty() || seenRates.back() != rate) seenRates.push_back(rate);
+    f.core.render(block.data(), kBlock, nowMs);
+    if (t > 7.5) for (uint32_t n = 0; n < kBlock; ++n) lastOut.push_back(block[2 * n]);
+    t += static_cast<double>(kBlock) / rate;
+  }
+  std::printf("  Ausgaberaten nacheinander:");
+  for (uint32_t r : seenRates) std::printf(" %u", r);
+  std::printf("\n");
+  CHECK(seenRates.size() >= 3 && seenRates[seenRates.size() - 2] == 48000 && seenRates.back() == 96000,
+        "Ausgabe folgt dem Sender nicht (96 → 48 → 96)");
+  double re = 0, im = 0;
+  for (size_t i = 0; i < lastOut.size(); ++i) {
+    re += lastOut[i] * std::cos(2.0 * kPi * 1000.0 * i / 96000.0);
+    im -= lastOut[i] * std::sin(2.0 * kPi * 1000.0 * i / 96000.0);
+  }
+  const double level = 2.0 * std::hypot(re, im) / static_cast<double>(lastOut.size());
+  std::printf("  1-kHz-Pegel nach dem Zurückschalten: %.3f (erwartet ~0,4)\n", level);
+  CHECK(level > 0.36 && level < 0.44, "Pegel %.3f", level);
+}
+
 void testChaChaPolyRfc8439() {
   std::printf("Raum-Verschlüsselung: ChaCha20-Poly1305 nach RFC 8439\n");
   uint8_t key[32];
@@ -1560,6 +1628,7 @@ int main() {
   testChaChaPolyRfc8439();
   testHiResRateSwitch();
   testChainSinad();
+  testDynamicRate();
 
   if (failures > 0) {
     std::printf("\n%d Prüfungen fehlgeschlagen\n", failures);

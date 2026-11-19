@@ -103,6 +103,14 @@ SKYAUDIO_HOT StreamLane::PacketResult StreamLane::onPacket(const uint8_t* data, 
     requestedEpoch_.fetch_add(1, std::memory_order_release);
   }
 
+  // Bekannter Sender mit neuer Rate (dynamische Rate, rate_policy.h): wie ein Neustart behandeln. Der Ring
+  // wird für die neue Rate vorbereitet, die Ausgabe zieht mit (AudioCore::render), Frame-Nummern beginnen neu.
+  if (known && header.sampleRate != pendingRate_) {
+    pendingStartIndex_ = header.frameIndex;
+    pendingRate_ = header.sampleRate;
+    requestedEpoch_.fetch_add(1, std::memory_order_release);
+  }
+
   lastPacketMs_.store(nowMs, std::memory_order_relaxed);
   format_.store(header.format, std::memory_order_relaxed);  // Sender wechseln die Bittiefe mitten im Stream
 
