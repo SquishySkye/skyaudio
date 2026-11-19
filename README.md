@@ -4,9 +4,9 @@ WLAN-Audioempfänger auf dem ESP32-S3: PC oder Handy schicken ihren Ton per WLAN
 ein analoges Signal. Ohne bekanntes WLAN öffnet der ESP einen eigenen Hotspot, so läuft es auch unterwegs.
 
 ```
-Linux (PipeWire-Senke, Noctalia-Plugin) ─┐
-Windows (WASAPI, Tray-App)              ─┼─ UDP/PCM ─► ESP32-S3 ─ I2S ─► DAC ─► Verstärker
-Android (Playback Capture, App)         ─┘                 ▲
+Linux (PipeWire-Senke, Noctalia-Plugin/GTK) ─┐
+Windows (WASAPI, WinUI-3-App)               ─┼─ UDP/PCM ─► ESP32-S3 ─ I2S ─► DAC ─► Verstärker
+Android (Playback Capture, Material 3)      ─┘                 ▲
                                     Browser ── HTTP ───────┘  EQ, WLAN, Lautstärke, Update
 ```
 
@@ -58,10 +58,14 @@ pio device monitor
 pio run -e ota -t upload  # später übers WLAN
 ```
 
-Linux-Plugin: `./install.sh`, dann `noctalia msg plugins enable skye/skyaudio`.
+Linux-Plugin (SkyOS/Noctalia): `./install.sh`, dann `noctalia msg plugins enable skye/skyaudio`.
+Andere Linux-Desktops (GNOME, KDE …): `./install.sh --gtk` trägt zusätzlich die GTK4/libadwaita-App `linux/skyaudio-gtk.py`
+ins Anwendungsmenü ein. Sie nutzt denselben Hintergrunddienst und startet ihn bei Bedarf.
 
-Windows (Bauen geht unter Linux; das SDK liegt in `~/Coding/Dateien/dotnet-sdk`): `tools/test_windows_sender.sh <ordner>`.
-Ergebnis ist eine einzelne `SkyAudio.exe` ohne Installation, sie braucht nur das in Windows 10/11 enthaltene .NET 4.8.
+Windows: WinUI-3-App in `windows/` (Kern `SkyAudio.Core`, Oberfläche `SkyAudio.App`). Der XAML-Compiler läuft nur unter
+Windows, darum baut GitHub Actions (`.github/workflows/windows.yml`, privates Repo `SquishySkye/skyaudio`) die App, startet
+sie zur Probe und legt den fertigen Ordner als Artefakt „SkyAudio-Windows“ ab. Er enthält .NET und das Windows App SDK,
+braucht also keine Installation. Der Kern wird zusätzlich unter Linux getestet: `windows/tools/test.sh <ordner>`.
 
 Android (`~/Coding/Dateien/android-sdk`, siehe `tools/test_android_sender.sh`): `./gradlew assembleRelease`.
 Die App ist Android 10 oder neuer.
@@ -72,7 +76,10 @@ Die App ist Android 10 oder neuer.
 Beim Ausschalten oder wenn das Gerät länger als 10 s fehlt, kommt der alte Ausgang zurück. Wer selbst umstellt, wird
 nicht überstimmt.
 
-**Windows:** `SkyAudio.exe` starten → Empfänger wählen → Senden. Die App liegt danach im Infobereich.
+**Linux ohne Noctalia:** App „SkyAudio“ öffnen → Schalter in der Kopfleiste. Nach dem Schließen sendet der Dienst weiter.
+
+**Windows:** `SkyAudio.exe` starten → Empfänger wählen → Schalter „Senden“. Schließen versteckt das Fenster nur, die
+App sendet im Infobereich weiter.
 Der PC spielt weiter auch selbst ab. Soll der Ton nur aus dem Empfänger kommen, ein virtuelles Ausgabegerät
 (z. B. VB-CABLE) als Standard setzen und in der App als Quelle wählen.
 
@@ -95,7 +102,7 @@ Alles läuft ohne Hardware und ohne die eigene Sitzung anzufassen:
 | `tools/test_plugin_daemon.sh [ordner]` | Dienst: Suche, Senke, Standard-Ausgang umstellen und zurückgeben, Geräteausfall |
 | `tools/test_panel_invisible.sh <ordner>` | Panel in unsichtbarer Noctalia, ergibt ein Bild |
 | `tools/test_web_ui.js` | Weboberfläche gegen `tools/fake_device.py` (braucht jsdom) |
-| `tools/test_windows_sender.sh <ordner>` | Build und Test unter Wine |
+| `windows/tools/test.sh <ordner>` | Windows-Kern (App-Logik, Senden, GCM, Umwandlung) gegen den Simulator, unter Linux |
 | `tools/test_android_sender.sh <ordner>` | Build und JVM-Tests gegen den Simulator |
 
 `tools/sim_receiver.cpp` ist ein Empfänger auf dem PC mit demselben Audiokern wie die Firmware.
@@ -105,7 +112,8 @@ Alles läuft ohne Hardware und ohne die eigene Sitzung anzufassen:
 Beim Bau gab es keinen ESP, kein Windows und keinen Zugriff aufs Handy. Das ist nur kompiliert, aber nie gelaufen:
 
 - **Firmware auf dem ESP:** I2S-Ausgabe, WLAN-Logik, Hotspot und Anmeldeseite, Webserver, Update, Rechenlast mit EQ.
-- **Windows:** das Abgreifen per WASAPI-Loopback. Getestet sind Umwandlung, Suche und Senden unter Wine.
+- **Windows:** das Abgreifen per WASAPI-Loopback und die Pause-Medientaste. Getestet sind Kern und App-Logik (Linux und
+  Windows-Bauserver) und der Start der WinUI-App samt Infobereich auf dem Bauserver (ohne Soundkarte).
 - **Android:** das Abgreifen per MediaProjection und das Verhalten unter HyperOS. Getestet sind Protokoll, Suche und
   Sendeschleife auf der JVM. Am Handy prüfen: läuft es bei gesperrtem Display weiter, und bleibt der Ton beim
   Stummschalter erhalten? Beides hängt von Android-Version und Hersteller ab.

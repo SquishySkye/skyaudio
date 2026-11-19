@@ -27,8 +27,18 @@ function Wait-Window($app) {
 
 $failed = $false
 # Nachgebauter Empfänger auf Port 80 (HTTP) und 7355 (Suche), damit Status, Lautstärke und Stream-Zeilen erscheinen
-$fake = Start-Process -FilePath "python" -ArgumentList "$FakeDevice --port 80 --udp 7355" -WindowStyle Hidden -PassThru
+# UTF-8: Windows-Python schreibt sonst in der alten Codepage und bricht bei "Küche" ab
+$env:PYTHONUTF8 = "1"
+$fake = Start-Process -FilePath "python" -ArgumentList "$FakeDevice --port 80 --udp 7355" -WindowStyle Hidden -PassThru `
+    -RedirectStandardOutput (Join-Path $OutDir "fake.txt") -RedirectStandardError (Join-Path $OutDir "fake-fehler.txt")
 Start-Sleep -Seconds 2
+try {
+    $probe = Invoke-RestMethod -Uri "http://127.0.0.1/api/status" -TimeoutSec 5
+    Write-Host "Nachgebauter Empfänger antwortet: $($probe.name)"
+} catch {
+    Write-Host "Nachgebauter Empfänger antwortet NICHT: $_"
+    $failed = $true
+}
 @{ Host = "127.0.0.1"; DeviceName = "Küche"; Enabled = $true; PauseOnLoss = $true } | ConvertTo-Json |
     Set-Content (Join-Path $OutDir "settings.json") -Encoding UTF8
 

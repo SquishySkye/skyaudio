@@ -19,6 +19,8 @@ data class DeviceStatus(
     val encrypted: Boolean = false,   // Empfänger verlangt ein Audio-Passwort
     val authFailed: Int = 0,          // abgewiesene Pakete (falsches/fehlendes Passwort)
     val batteryText: String? = null,  // null = kein Akku-Messteiler am Empfänger
+    val bits: Int = 16,               // übertragene Bittiefe (16/24/32, folgt dem Funk)
+    val lowBattery: Boolean = false,  // Empfänger nach Spannungseinbruch neu gestartet: Akku fast leer
 )
 
 /** HTTP-Schnittstelle des Empfängers. Alle Aufrufe blockieren, also nur abseits des Haupt-Threads nutzen. */
@@ -63,6 +65,8 @@ object DeviceApi {
             wifiText = wifiText,
             encrypted = stream.optBoolean("encrypted"),
             authFailed = stream.optInt("authFailed"),
+            bits = stream.optInt("bits", 16),
+            lowBattery = json.optBoolean("lowBattery"),
             batteryText = json.optJSONObject("battery")?.takeIf { it.optBoolean("present") }?.let {
                 "%d %% · %.2f V".format(it.optInt("percent"), it.optDouble("volts"))
             },
