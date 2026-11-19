@@ -2,6 +2,7 @@
 
 #include <Preferences.h>
 #include <esp_mac.h>
+#include <esp_random.h>
 
 namespace skyaudio {
 
@@ -179,6 +180,11 @@ void SettingsStore::serialize(JsonObject root, bool includeSecrets) {
   root["ecoIdle"] = settings_.ecoIdle;
   root["sleepNoLinkMin"] = settings_.sleepNoLinkMin;
   root["ledMode"] = settings_.ledMode;
+  JsonObject rooms = root["rooms"].to<JsonObject>();
+  JsonArray members = rooms["members"].to<JsonArray>();
+  for (const String& member : settings_.roomMembers) members.add(member);
+  rooms["delayMs"] = settings_.roomDelayMs;
+  rooms["groupId"] = settings_.roomGroupId;
   wifi["apDefaultPassword"] = settings_.apPassword == "skyaudio";
   JsonArray networks = wifi["networks"].to<JsonArray>();
   for (const SavedNetwork& network : settings_.networks) {
@@ -350,6 +356,23 @@ bool SettingsStore::mergeJson(JsonObjectConst changes) {
   if (changes["ecoIdle"].is<bool>()) settings_.ecoIdle = changes["ecoIdle"].as<bool>();
   if (changes["sleepNoLinkMin"].is<int>()) settings_.sleepNoLinkMin = constrain(changes["sleepNoLinkMin"].as<int>(), 0, 120);
   if (changes["ledMode"].is<int>()) settings_.ledMode = constrain(changes["ledMode"].as<int>(), 0, 2);
+  JsonObjectConst rooms = changes["rooms"];
+  if (!rooms.isNull()) {
+    JsonArrayConst members = rooms["members"];
+    if (!members.isNull()) {
+      settings_.roomMembers.clear();
+      for (JsonVariantConst member : members) {
+        // Nur gültige IPv4-Adressen, höchstens 6 Räume (Funkzeit: je Raum ~2,3 Mbit/s vom Leiter)
+        IPAddress address;
+        if (member.is<const char*>() && address.fromString(member.as<const char*>()) && settings_.roomMembers.size() < 6) {
+          settings_.roomMembers.push_back(address.toString());
+        }
+      }
+    }
+    if (rooms["delayMs"].is<int>()) settings_.roomDelayMs = constrain(rooms["delayMs"].as<int>(), 60, 400);
+    if (rooms["groupId"].is<uint32_t>()) settings_.roomGroupId = rooms["groupId"].as<uint32_t>();
+  }
+  if (settings_.roomGroupId == 0) settings_.roomGroupId = esp_random() | 1;
   if (changes["webPassword"].is<const char*>()) {
     settings_.webPassword = String(changes["webPassword"].as<const char*>()).substring(0, 63);
   }

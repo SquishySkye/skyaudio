@@ -50,6 +50,8 @@ class WebServer {
   esp_err_t handleCrash(httpd_req_t* request);        // letzter Absturz aus dem Flash (Core-Dump-Zusammenfassung)
   esp_err_t handleCrashClear(httpd_req_t* request);
   esp_err_t handleLevels(httpd_req_t* request);      // WebSocket: Handschlag und (ignorierte) Nachrichten
+  esp_err_t handleRoomScan(httpd_req_t* request);    // andere Empfänger im Netz für "Räume" suchen
+  esp_err_t handleRoomLeave(httpd_req_t* request);   // als Folger die Gruppe verlassen
   static void sendLevelsWork(void* context);         // läuft im Server-Task, verschickt levels_ an alle Sockets
 
   friend esp_err_t notFoundEntry(httpd_req_t*, httpd_err_code_t);

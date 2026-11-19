@@ -250,6 +250,7 @@ esp_err_t WebServer::handleStatus(httpd_req_t* request) {
     source["underruns"] = lane.underruns;
   }
   document["maxSources"] = audio_->core().laneCount();
+  audio_->roomStatusJson(document["room"].to<JsonObject>());  // mehrere Räume: Rolle, Mitglieder, Synchronität
   stream["authFailed"] = audio_->authFailures();
   return sendJson(request, document);
 }
@@ -452,6 +453,7 @@ esp_err_t WebServer::handleFirmwareUpload(httpd_req_t* request) {
   std::unique_ptr<uint8_t[]> buffer(new uint8_t[kUploadChunk]);
   size_t remaining = request->content_len;
   while (remaining > 0) {
+    lastUiMs_ = millis();  // Update läuft: nicht mittendrin in den Tiefschlaf gehen
     const int chunk = httpd_req_recv(request, reinterpret_cast<char*>(buffer.get()), min(remaining, kUploadChunk));
     if (chunk == HTTPD_SOCK_ERR_TIMEOUT) continue;
     if (chunk <= 0) {
@@ -509,6 +511,8 @@ void WebServer::registerRoutes() {
   add("/api/crash", HTTP_GET, ROUTE(handleCrash));
   add("/api/crash/clear", HTTP_POST, ROUTE(handleCrashClear));
   add("/update", HTTP_POST, ROUTE(handleFirmwareUpload));
+  add("/api/rooms/scan", HTTP_GET, ROUTE(handleRoomScan));
+  add("/api/rooms/leave", HTTP_POST, ROUTE(handleRoomLeave));
 
   // Pegel per WebSocket statt per Abfrage: 30 HTTP-Anfragen pro Sekunde kosteten Funkzeit und Server-Task,
   // ein offener Socket mit 2-Byte-Nachrichten fast nichts.
@@ -528,7 +532,7 @@ bool WebServer::begin(SettingsStore& store, WifiManager& wifi, AudioEngine& audi
   activeServer = this;
 
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-  config.max_uri_handlers = 20;
+  config.max_uri_handlers = 24;
   config.stack_size = 8192;           // JSON-Bearbeitung und Update brauchen Platz
   config.core_id = 0;                 // Kern 1 gehört dem Audio
   config.task_priority = 5;
@@ -542,6 +546,23 @@ bool WebServer::begin(SettingsStore& store, WifiManager& wifi, AudioEngine& audi
   }
   registerRoutes();
   return true;
+}
+
+// --- Mehrere Räume ---
+
+esp_err_t WebServer::handleRoomScan(httpd_req_t* request) {
+  if (!checkAuthorized(request)) return ESP_OK;
+  lastUiMs_ = millis();
+  JsonDocument document;
+  audio_->scanRooms(document["found"].to<JsonArray>());
+  return sendJson(request, document);
+}
+
+esp_err_t WebServer::handleRoomLeave(httpd_req_t* request) {
+  if (!checkPostGuard(request)) return ESP_OK;
+  lastUiMs_ = millis();
+  audio_->leaveRoomGroup();
+  return sendOk(request);
 }
 
 // --- Pegel-WebSocket ---

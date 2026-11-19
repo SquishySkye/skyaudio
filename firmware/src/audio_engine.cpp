@@ -53,6 +53,20 @@ bool AudioEngine::begin(const PinConfig& pins, const DspParams& params) {
   core_.init(rings, capacity, lanes);
   log_i("%d Empfangsspuren (gleichzeitige Sender)", lanes);
 
+  // Mehrere Räume (nur mit PSRAM): Puffer des Folgers 0,68 s, Verzögerung des Leiters bis 0,5 s, 128 Pakete (0,32 s)
+  roomMutex_ = xSemaphoreCreateMutex();
+  if (usingPsram_) {
+    constexpr uint32_t kSyncFrames = 1u << 15, kDelayFrames = 24000, kPacketSlots = 128;
+    auto* syncRing = static_cast<StereoFrame*>(heap_caps_malloc(kSyncFrames * sizeof(StereoFrame), MALLOC_CAP_SPIRAM));
+    auto* delayLine = static_cast<float*>(heap_caps_malloc(kDelayFrames * 2 * sizeof(float), MALLOC_CAP_SPIRAM));
+    auto* packetRing = static_cast<uint8_t*>(heap_caps_malloc(kPacketSlots * RoomTap::kRoomPacketBytes, MALLOC_CAP_SPIRAM));
+    if (syncRing != nullptr && delayLine != nullptr && packetRing != nullptr) {
+      core_.initRooms(syncRing, kSyncFrames, delayLine, kDelayFrames, packetRing, kPacketSlots);
+    } else {
+      log_w("Kein Speicher für mehrere Räume");
+    }
+  }
+
   DspParams clamped = params;
   clamped.latencyMs = min(clamped.latencyMs, core_.maxLatencyMs());
   core_.setParams(clamped);
@@ -74,6 +88,8 @@ void AudioEngine::startNetwork() {
   if (!started_) return;  // ohne Puffer und Kern gäbe es nichts, wohin die Pakete gehen könnten
   // WLAN läuft auf Kern 0, also empfangen wir dort auch.
   xTaskCreatePinnedToCore(networkTaskEntry, "sky-net", 4096, this, kNetworkPriority, nullptr, 0);
+  // Mehrere Räume: weiterreichen, einladen, Uhrabgleich. Etwas unter dem Netzwerk-Task, über dem Webserver.
+  if (core_.roomsAvailable()) xTaskCreatePinnedToCore(roomTaskEntry, "sky-room", 6144, this, kNetworkPriority - 1, nullptr, 0);
 }
 
 void AudioEngine::setDiscoveryReply(const String& json) {
@@ -134,6 +150,7 @@ void AudioEngine::networkTask() {
   bindAddress.sin_family = AF_INET;
   bindAddress.sin_port = htons(kUdpPort);
   bindAddress.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (socketFd >= 0) socketFd_.store(socketFd);
   if (socketFd < 0 || bind(socketFd, reinterpret_cast<sockaddr*>(&bindAddress), sizeof(bindAddress)) < 0) {
     log_e("UDP-Port %u konnte nicht geöffnet werden", kUdpPort);
     vTaskDelete(nullptr);
@@ -273,7 +290,10 @@ void AudioEngine::audioTask() {
   for (;;) {
     // Gemessen wird nur die eigene Rechenzeit, nicht das Warten auf den DMA-Puffer weiter unten.
     const int64_t workStart = esp_timer_get_time();
-    core_.render(floatBlock, kRenderFrames, millis());
+    // Wann dieser Block zu hören ist: jetzt plus die Blöcke, die schon im DMA-Puffer warten. Auf allen ESPs gleich,
+    // darum genügt der Näherungswert für mehrere Räume.
+    core_.render(floatBlock, kRenderFrames, millis(),
+                 esp_timer_get_time() + static_cast<int64_t>(kDmaDescriptors * kDmaFrames) * 1000000 / runningRate);
 
     // Sender mit anderer Abtastrate: Takt umstellen. Das Signal ist in dem Moment ohnehin ausgeblendet.
     const uint32_t wantedRate = core_.outputRate();

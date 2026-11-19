@@ -32,6 +32,14 @@ class AudioCrypto {
   // Duplicate: echt, aber schon da gewesen. Das ist bei Nachforderungen normal und kein Angriff.
   Result open(const uint8_t* packet, size_t length, uint8_t* out, size_t& outLength);
 
+  // Raumpakete (Leiter ↔ Folger, siehe core/room_sync.h): Kopf bleibt lesbar und wird mitgeprüft (AAD), der Rest
+  // wird verschlüsselt. Ausgabe: Kopf + Nonce (12) + Chiffrat + Prüfsumme (16). Nonce = Zufall je Start + Zähler.
+  // streamKey trennt die Wiederholungsfenster (z. B. Gruppenkennung ^ Pakettyp).
+  bool sealRoom(const uint8_t* header, size_t headerLength, const uint8_t* payload, size_t payloadLength,
+                uint8_t* out, size_t& outLength);
+  Result openRoom(const uint8_t* packet, size_t length, size_t headerLength, uint32_t streamKey, uint8_t* payloadOut,
+                  size_t& payloadLength);
+
  private:
   bool acceptCounter(uint32_t senderId, uint64_t session, uint32_t counter);
 
@@ -56,6 +64,8 @@ class AudioCrypto {
   };
   ReplayWindow windows_[kReplayStreams];
   uint32_t useCounter_ = 0;
+  uint64_t roomSession_ = 0;   // Zufallsteil der eigenen Raum-Nonces (neu bei jedem Start)
+  uint32_t roomCounter_ = 0;
 };
 
 }  // namespace skyaudio

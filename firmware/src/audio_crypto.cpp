@@ -1,5 +1,7 @@
 #include "audio_crypto.h"
 
+#include <esp_random.h>
+
 #include <mbedtls/md.h>
 #include <mbedtls/pkcs5.h>
 #include <mbedtls/platform_util.h>
@@ -78,6 +80,52 @@ bool AudioCrypto::acceptCounter(uint32_t senderId, uint64_t session, uint32_t co
   if (seenWord(counter) & mask(counter)) return false;                    // schon gesehen
   seenWord(counter) |= mask(counter);
   return true;
+}
+
+bool AudioCrypto::sealRoom(const uint8_t* header, size_t headerLength, const uint8_t* payload, size_t payloadLength,
+                           uint8_t* out, size_t& outLength) {
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  if (!enabled_) {
+    xSemaphoreGive(mutex_);
+    return false;
+  }
+  if (roomSession_ == 0 || roomCounter_ == UINT32_MAX) {
+    esp_fill_random(&roomSession_, sizeof(roomSession_));
+    roomCounter_ = 0;
+  }
+  std::memcpy(out, header, headerLength);
+  uint8_t* nonce = out + headerLength;
+  std::memcpy(nonce, &roomSession_, sizeof(roomSession_));
+  std::memcpy(nonce + sizeof(roomSession_), &roomCounter_, sizeof(roomCounter_));
+  ++roomCounter_;
+  uint8_t* cipher = nonce + kNonceBytes;
+  const bool ok = mbedtls_gcm_crypt_and_tag(&gcm_, MBEDTLS_GCM_ENCRYPT, payloadLength, nonce, kNonceBytes, out, headerLength,
+                                            payload, cipher, kTagBytes, cipher + payloadLength) == 0;
+  xSemaphoreGive(mutex_);
+  outLength = headerLength + kNonceBytes + payloadLength + kTagBytes;
+  return ok;
+}
+
+AudioCrypto::Result AudioCrypto::openRoom(const uint8_t* packet, size_t length, size_t headerLength, uint32_t streamKey,
+                                          uint8_t* payloadOut, size_t& payloadLength) {
+  if (length < headerLength + kCryptoOverhead) return Result::Rejected;
+  payloadLength = length - headerLength - kCryptoOverhead;
+  const uint8_t* nonce = packet + headerLength;
+  const uint8_t* cipher = nonce + kNonceBytes;
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  const bool authentic = enabled_ && mbedtls_gcm_auth_decrypt(&gcm_, payloadLength, nonce, kNonceBytes, packet, headerLength,
+                                                              cipher + payloadLength, kTagBytes, cipher, payloadOut) == 0;
+  bool fresh = false;
+  if (authentic) {
+    uint64_t session;
+    uint32_t counter;
+    std::memcpy(&session, nonce, sizeof(session));
+    std::memcpy(&counter, nonce + sizeof(session), sizeof(counter));
+    fresh = acceptCounter(streamKey, session, counter);
+  }
+  xSemaphoreGive(mutex_);
+  if (!authentic) return Result::Rejected;
+  return fresh ? Result::Ok : Result::Duplicate;
 }
 
 AudioCrypto::Result AudioCrypto::open(const uint8_t* packet, size_t length, uint8_t* out, size_t& outLength) {

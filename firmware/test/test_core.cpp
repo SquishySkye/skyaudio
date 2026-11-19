@@ -1179,6 +1179,146 @@ void testMoreSendersThanLanes() {
   CHECK(f.core.stats().rejectedPackets > 0, "keine Abweisung gezählt");
 }
 
+
+// --------------------------------------------------------------------------------- Mehrere Räume
+
+// Zwei Empfänger: Leiter (bekommt den Ton vom Sender) und Folger. Die Uhr des Folgers geht anders (Versatz und
+// 80 ppm schneller), das WLAN verzögert unregelmäßig (2–25 ms) und verliert Pakete. Geprüft wird, wie genau beide
+// Räume in echter Zeit dasselbe spielen.
+void testRoomsPlayInSync() {
+  std::printf("Mehrere Räume: Folger spielt synchron zum Leiter\n");
+  DspParams params = Fixture::neutral();
+  MultiFixture leader(params, 1);
+  MultiFixture follower(params, 1);
+  // Raumspeicher wie auf dem ESP (Verzögerung bis 0,5 s, Paketring 128 × 2,5 ms)
+  std::vector<StereoFrame> syncRing(1 << 15), unusedRing(1 << 15);
+  std::vector<float> delayLine(24000 * 2), unusedDelay(24000 * 2);
+  std::vector<uint8_t> packets(128 * RoomTap::kRoomPacketBytes), unusedPackets(128 * RoomTap::kRoomPacketBytes);
+  leader.core.initRooms(unusedRing.data(), 1 << 15, delayLine.data(), 24000, packets.data(), 128);
+  follower.core.initRooms(syncRing.data(), 1 << 15, unusedDelay.data(), 24000, unusedPackets.data(), 128);
+  leader.core.roomTap().setGroup(42);
+  leader.core.roomTap().setDelayMs(150);
+  leader.core.setRoomMode(AudioCore::RoomMode::Leader);
+  follower.core.setRoomMode(AudioCore::RoomMode::Follower);
+
+  // Uhren: Leiterzeit ist die "echte" Zeit. Folger-Uhr = echte Zeit × (1 + 80 ppm) + 3,7 s.
+  constexpr double kDrift = 80e-6;
+  constexpr int64_t kOffset = 3700000;
+  const auto followerClock = [&](double realUs) { return static_cast<int64_t>(realUs * (1.0 + kDrift)) + kOffset; };
+  const auto realFromFollower = [&](double localUs) { return (localUs - kOffset) / (1.0 + kDrift); };
+
+  std::mt19937 random(7);
+  std::uniform_real_distribution<double> netDelayUs(2000, 25000);
+  std::uniform_real_distribution<double> syncDelayUs(1000, 6000);
+  std::uniform_int_distribution<int> lossPercent(0, 99);
+
+  struct InFlight { double arriveRealUs; std::vector<uint8_t> bytes; };
+  std::vector<InFlight> network;
+  struct TimeRequest { double arriveRealUs; int64_t t1; };
+  std::vector<TimeRequest> timeRequests;
+  struct TimeReply { double arriveRealUs; int64_t t1; int64_t t2; };
+  std::vector<TimeReply> timeReplies;
+
+  const double seconds = 32.0;  // eingeschwungen nach ~20 s Uhrabgleich
+  Scheduled source{901, 0xA, 100.0, 0.0, -1};
+  source.amplitude = 0.5;
+  std::vector<Scheduled> senders = {source};
+  std::vector<float> block(kBlock * 2);
+  // Für die Auswertung: was jeder Raum zu welcher echten Zeit ausgibt (nur das Ende, nach dem Einrasten)
+  std::vector<std::pair<double, float>> leaderOut, followerOut;
+
+  // Der Folger rendert in seinem eigenen Takt: Seine 48 kHz laufen nach seiner (schnelleren) Uhr.
+  double followerLocalUs = static_cast<double>(followerClock(0));
+  double nextSyncLocalUs = followerLocalUs;
+  for (double realUs = 0; realUs < seconds * 1e6; realUs += kBlock * 1e6 / kRate) {
+    const uint32_t nowMs = static_cast<uint32_t>(realUs / 1000);
+    // Sender → Leiter (wie runSchedule, aber Schritt für Schritt)
+    for (auto& s : senders) {
+      const auto due = static_cast<uint32_t>(realUs / 1e6 * s.rate);
+      while (s.sent + kFramesPerPacket <= due) {
+        std::vector<uint8_t> bytes(sizeof(PacketHeader) + kFramesPerPacket * 4);
+        PacketHeader header{kMagicAudio, kProtocolVersion, 0, 0, 2, s.rate, s.id, s.sent};
+        std::memcpy(bytes.data(), &header, sizeof(header));
+        auto* p = reinterpret_cast<int16_t*>(bytes.data() + sizeof(header));
+        for (uint32_t n = 0; n < kFramesPerPacket; ++n) {
+          const auto v = static_cast<int16_t>(std::lround(s.amplitude * 32767.0 * std::sin(2.0 * kPi * s.hz * (s.sent + n) / s.rate)));
+          p[2 * n] = v;
+          p[2 * n + 1] = v;
+        }
+        leader.core.onPacket(bytes.data(), bytes.size(), nowMs);
+        s.sent += kFramesPerPacket;
+      }
+    }
+    // Leiter spielt (seine Uhr = echte Zeit) und verschickt Raumpakete
+    leader.core.render(block.data(), kBlock, nowMs, static_cast<int64_t>(realUs));
+    if (realUs > 26e6) for (uint32_t n = 0; n < kBlock; ++n) leaderOut.emplace_back(realUs + n * 1e6 / kRate, block[2 * n]);
+    const uint8_t* data;
+    size_t length;
+    while (leader.core.roomTap().takePacket(data, length)) {
+      if (lossPercent(random) < 3) continue;  // 3 % Verlust
+      network.push_back({realUs + netDelayUs(random), std::vector<uint8_t>(data, data + length)});
+    }
+
+    // Folger: Uhrabgleich alle 250 ms (seine Uhr), Laufzeiten im WLAN zufällig
+    const double localNow = static_cast<double>(followerClock(realUs));
+    if (localNow >= nextSyncLocalUs) {
+      timeRequests.push_back({realUs + syncDelayUs(random), static_cast<int64_t>(localNow)});
+      nextSyncLocalUs += 250000;
+    }
+    for (auto it = timeRequests.begin(); it != timeRequests.end();) {
+      if (it->arriveRealUs > realUs) { ++it; continue; }
+      timeReplies.push_back({it->arriveRealUs + syncDelayUs(random), it->t1, static_cast<int64_t>(it->arriveRealUs)});
+      it = timeRequests.erase(it);
+    }
+    for (auto it = timeReplies.begin(); it != timeReplies.end();) {
+      if (it->arriveRealUs > realUs) { ++it; continue; }
+      follower.core.clockSync().addSample(it->t1, it->t2, followerClock(it->arriveRealUs));
+      it = timeReplies.erase(it);
+    }
+    for (auto it = network.begin(); it != network.end();) {
+      if (it->arriveRealUs > realUs) { ++it; continue; }
+      RoomAudioHeader header;
+      std::memcpy(&header, it->bytes.data(), sizeof(header));
+      follower.core.syncLane().onPacket(header, it->bytes.data() + sizeof(header), it->bytes.size() - sizeof(header), nowMs);
+      it = network.erase(it);
+    }
+
+    // Folger rendert so viele Blöcke, wie seine eigene (schnellere) DAC-Uhr in dieser Zeit verlangt
+    while (realFromFollower(followerLocalUs) < realUs + kBlock * 1e6 / kRate) {
+      follower.core.render(block.data(), kBlock, nowMs, static_cast<int64_t>(followerLocalUs));
+      for (uint32_t n = 0; n < kBlock; ++n) {
+        const double local = followerLocalUs + n * 1e6 / kRate;
+        if (realFromFollower(local) > 26e6) followerOut.emplace_back(realFromFollower(local), block[2 * n]);
+      }
+      followerLocalUs += kBlock * 1e6 / kRate;
+    }
+  }
+
+  // Phase des 100-Hz-Tons in echter Zeit: gleiche Phase = gleicher Moment im Lied
+  const auto phase = [](const std::vector<std::pair<double, float>>& x) {
+    double re = 0, im = 0;
+    for (const auto& [t, v] : x) {
+      re += v * std::cos(2.0 * kPi * 100.0 * t / 1e6);
+      im += v * std::sin(2.0 * kPi * 100.0 * t / 1e6);
+    }
+    return std::atan2(im, re);
+  };
+  double diff = phase(followerOut) - phase(leaderOut);
+  while (diff > kPi) diff -= 2 * kPi;
+  while (diff < -kPi) diff += 2 * kPi;
+  const double offsetUs = diff / (2.0 * kPi * 100.0) * 1e6;
+  // Effektivwert statt Spitze: einzelne verdeckte Lücken (3 % Verlust) sollen nicht den Pegel bestimmen
+  double energy = 0;
+  for (const auto& [t, v] : followerOut) energy += static_cast<double>(v) * v;
+  const double level = std::sqrt(energy / static_cast<double>(followerOut.size())) * std::sqrt(2.0);
+  std::printf("  Versatz Folger gegen Leiter: %+.0f µs, Pegel %.2f, Abweichung laut Folger %+d µs, Einrasten %u×, Gang %+.1f ppm\n",
+              offsetUs, level, follower.core.syncLane().errorUs(), follower.core.syncLane().relocks(),
+              follower.core.clockSync().driftPpm());
+  CHECK(std::fabs(offsetUs) < 300.0, "Versatz %.0f µs", offsetUs);
+  CHECK(level > 0.45 && level < 0.55, "Pegel %.2f", level);
+  CHECK(follower.core.syncLane().relocks() <= 2, "zu oft neu eingerastet: %u", follower.core.syncLane().relocks());
+}
+
 int main() {
   testTransparentLevel();
   testFormat24Bit();
@@ -1219,6 +1359,7 @@ int main() {
   testPauseRequestOnce();
   testDeviceVolumeAndMixedRates();
   testMoreSendersThanLanes();
+  testRoomsPlayInSync();
 
   if (failures > 0) {
     std::printf("\n%d Prüfungen fehlgeschlagen\n", failures);

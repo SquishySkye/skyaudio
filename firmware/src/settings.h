@@ -71,6 +71,12 @@ struct Settings {
   // Die Lade-LED des XIAO hängt direkt am Ladechip und lässt sich nicht abschalten.
   int ledMode = 1;
 
+  // Mehrere Räume: Dieses Gerät führt eine Gruppe, sobald roomMembers nicht leer ist (IP-Adressen der anderen
+  // Empfänger). roomDelayMs = Gruppenverzögerung (Zeit, die das WLAN bekommt, um den Ton überall hinzubringen).
+  std::vector<String> roomMembers;
+  int roomDelayMs = 150;
+  uint32_t roomGroupId = 0;   // zufällig beim ersten Gebrauch, dann fest
+
   String webPassword;       // leer = Weboberfläche ohne Passwort
   String audioKey;          // leer = Ton unverschlüsselt; sonst Passwort, aus dem der AES-Schlüssel entsteht
   PinConfig pins;

@@ -1,5 +1,6 @@
 // SkyAudio: WLAN-Audioempfänger auf dem ESP32-S3.
 // Die Audiotasks laufen eigenständig; die Hauptschleife kümmert sich um WLAN, Speichern, LED und BOOT-Taste.
+#include <algorithm>
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
@@ -207,6 +208,38 @@ void loop() {
   store.loop();
   refreshDiscoveryReply();
   handleBootButton();
+
+  // Mehrere Räume: Gruppe aus den Einstellungen an die Engine (nur bei Änderung) und Austritte zurückschreiben.
+  static uint32_t lastRoomMs = 0;
+  if (millis() - lastRoomMs >= 1000) {
+    lastRoomMs = millis();
+    static String lastRoomKey;
+    std::vector<String> members;
+    uint32_t groupId;
+    uint32_t delayMs;
+    String name;
+    const String left = audio.takeLeftMember();
+    {
+      auto guard = store.lock();
+      Settings& settings = store.settings();
+      if (left.length() > 0) {
+        // Ein Raum hat die Gruppe selbst verlassen: aus der Liste streichen und speichern
+        settings.roomMembers.erase(std::remove(settings.roomMembers.begin(), settings.roomMembers.end(), left),
+                                   settings.roomMembers.end());
+        store.markDirty();
+      }
+      members = settings.roomMembers;
+      groupId = settings.roomGroupId;
+      delayMs = static_cast<uint32_t>(settings.roomDelayMs);
+      name = settings.name;
+    }
+    String key = String(groupId) + "/" + String(delayMs) + "/" + name;
+    for (const String& member : members) key += "/" + member;
+    if (key != lastRoomKey) {
+      lastRoomKey = key;
+      audio.setRoomGroup(members, groupId, delayMs, name);
+    }
+  }
 
   // Signalstärke an den Audiokern: Danach richten sich Puffer und Paketgröße (nah am Router = kleinste Latenz).
   static uint32_t lastRssiMs = 0;

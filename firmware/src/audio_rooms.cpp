@@ -1,0 +1,377 @@
+// Mehrere Räume synchron: Netzwerkteil (siehe core/room_sync.h für das Verfahren).
+//
+// Leiter: Raum-Task holt die fertigen Pakete aus dem RoomTap, verschlüsselt sie (wenn ein Audio-Passwort gesetzt
+// ist) und schickt sie an jedes Mitglied. Jede Sekunde lädt er alle Mitglieder ein (SKYG, zugleich Herzschlag)
+// und beantwortet deren Uhrabgleich (SKYT) sofort im Netzwerk-Task.
+// Folger: folgt dem, der ihn einlädt; fragt viermal je Sekunde die Uhrzeit ab; ohne Einladung seit 5 s wieder solo.
+#include "audio_engine.h"
+
+#include <WiFi.h>
+#include <esp_timer.h>
+#include <lwip/sockets.h>
+
+#include <cstring>
+
+namespace skyaudio {
+
+namespace {
+constexpr uint32_t kInviteIntervalMs = 1000;
+constexpr uint32_t kTimeIntervalMs = 250;
+constexpr uint32_t kFollowTimeoutMs = 5000;
+constexpr uint16_t kRoomPort = 7356;  // eigener Port für die Räume (Sender: 7355)
+constexpr uint16_t kQueryPort = 7355; // Suche nach Empfängern läuft über den Port der Sender
+
+bool sameHost(const sockaddr_in& a, const sockaddr_in& b) { return a.sin_addr.s_addr == b.sin_addr.s_addr; }
+
+// Kurz gehaltene Sperre für den Raumzustand
+struct RoomGuard {
+  explicit RoomGuard(SemaphoreHandle_t mutex) : mutex_(mutex) { xSemaphoreTake(mutex_, portMAX_DELAY); }
+  ~RoomGuard() { xSemaphoreGive(mutex_); }
+  SemaphoreHandle_t mutex_;
+};
+}  // namespace
+
+void AudioEngine::setRoomGroup(const std::vector<String>& members, uint32_t groupId, uint32_t delayMs, const String& ownName) {
+  if (!core_.roomsAvailable() || roomMutex_ == nullptr) return;
+  RoomGuard guard(roomMutex_);
+  ownName_ = ownName;
+  // Liste übernehmen, bekannte Messwerte der gebliebenen Mitglieder behalten
+  std::vector<RoomMember> next;
+  for (const String& text : members) {
+    IPAddress ip;
+    if (!ip.fromString(text)) continue;
+    RoomMember member = {};
+    member.address.sin_family = AF_INET;
+    member.address.sin_port = htons(kRoomPort);
+    member.address.sin_addr.s_addr = static_cast<uint32_t>(ip);
+    for (const RoomMember& old : roomMembers_) {
+      if (sameHost(old.address, member.address)) member = old;
+    }
+    next.push_back(member);
+  }
+  roomMembers_ = next;
+  roomGroupId_ = groupId;
+  roomDelayMs_ = delayMs;
+  core_.roomTap().setGroup(groupId);
+  core_.roomTap().setDelayMs(delayMs);
+  if (!roomMembers_.empty()) {
+    core_.setRoomMode(AudioCore::RoomMode::Leader);
+  } else if (core_.roomMode() == AudioCore::RoomMode::Leader) {
+    // Gruppe aufgelöst: den bisherigen Mitgliedern Bescheid sagen geht über den fehlenden Herzschlag (5 s)
+    core_.setRoomMode(AudioCore::RoomMode::Solo);
+  }
+}
+
+void AudioEngine::leaveRoomGroup() {
+  // Nur einen Auftrag geben: Gesendet wird ausschließlich vom Raum-Task (eigener Socket, siehe roomFd_)
+  if (roomMutex_ == nullptr || core_.roomMode() != AudioCore::RoomMode::Follower) return;
+  leaveRequested_.store(true);
+}
+
+String AudioEngine::takeLeftMember() {
+  if (roomMutex_ == nullptr) return "";
+  RoomGuard guard(roomMutex_);
+  String left = leftMember_;
+  leftMember_ = "";
+  return left;
+}
+
+void AudioEngine::sendRoomGroup(uint8_t command, const sockaddr_in& target) {
+  const int fd = roomFd_;
+  if (fd < 0) return;
+  RoomGroupPacket packet = {};
+  packet.magic = kMagicRoomGroup;
+  packet.version = kProtocolVersion;
+  packet.command = command;
+  {
+    RoomGuard guard(roomMutex_);  // Name und Kennung kann die Hauptschleife gleichzeitig ändern
+    packet.groupId = command == kRoomLeave ? followGroupId_ : roomGroupId_;
+    packet.delayMs = roomDelayMs_;
+    strncpy(packet.leaderName, ownName_.c_str(), sizeof(packet.leaderName));
+  }
+  uint8_t sealed[sizeof(packet) + kCryptoOverhead];
+  size_t length = sizeof(packet);
+  const uint8_t* data = reinterpret_cast<const uint8_t*>(&packet);
+  if (crypto_.required()) {
+    // Mit Audio-Passwort nur geprüfte Einladungen: Sonst könnte jeder im WLAN Räume "entführen"
+    packet.flags = kRoomFlagSealed;
+    if (!crypto_.sealRoom(reinterpret_cast<const uint8_t*>(&packet), sizeof(packet), nullptr, 0, sealed, length)) return;
+    data = sealed;
+  }
+  sendto(fd, data, length, MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&target), sizeof(target));
+}
+
+bool AudioEngine::handleRoomPacket(int socketFd, const uint8_t* packet, size_t length, const sockaddr_in& source) {
+  uint32_t magic;
+  std::memcpy(&magic, packet, sizeof(magic));
+  const uint32_t now = millis();
+
+  // --- Uhrabgleich ---
+  if (magic == kMagicRoomTime) {
+    if (length < sizeof(RoomTimePacket)) return true;
+    RoomTimePacket time;
+    std::memcpy(&time, packet, sizeof(time));
+    if (time.type == 0 && core_.roomMode() == AudioCore::RoomMode::Leader && time.groupId == roomGroupId_) {
+      // Anfrage eines Folgers: sofort die eigene Uhrzeit zurück (je schneller, desto genauer)
+      time.type = 1;
+      time.t2 = esp_timer_get_time();
+      sendto(socketFd, &time, sizeof(time), MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&source), sizeof(source));
+      RoomGuard guard(roomMutex_);
+      for (RoomMember& member : roomMembers_) {
+        if (sameHost(member.address, source)) {
+          member.errorUs = time.errorUs;
+          member.lastSeenMs = now;
+        }
+      }
+    } else if (time.type == 1 && core_.roomMode() == AudioCore::RoomMode::Follower && sameHost(source, roomLeader_)) {
+      core_.clockSync().addSample(time.t1, time.t2, esp_timer_get_time());
+    }
+    return true;
+  }
+
+  // --- Einladen / Verlassen ---
+  if (magic == kMagicRoomGroup) {
+    if (length < sizeof(RoomGroupPacket)) return true;
+    RoomGroupPacket group;
+    std::memcpy(&group, packet, sizeof(group));
+    if ((group.flags & kRoomFlagSealed) != 0) {
+      size_t ignored = 0;
+      if (crypto_.openRoom(packet, length, sizeof(group), group.groupId ^ kMagicRoomGroup, nullptr, ignored) ==
+          AudioCrypto::Result::Rejected) {
+        authFailures_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+      }
+    } else if (crypto_.required()) {
+      authFailures_.fetch_add(1, std::memory_order_relaxed);  // offene Einladung, obwohl ein Passwort gilt
+      return true;
+    }
+    RoomGuard guard(roomMutex_);
+    if (group.command == kRoomLeave && core_.roomMode() == AudioCore::RoomMode::Leader && group.groupId == roomGroupId_) {
+      for (auto it = roomMembers_.begin(); it != roomMembers_.end(); ++it) {
+        if (sameHost(it->address, source)) {
+          leftMember_ = IPAddress(it->address.sin_addr.s_addr).toString();
+          roomMembers_.erase(it);
+          break;
+        }
+      }
+    } else if (group.command == kRoomJoin && core_.roomMode() != AudioCore::RoomMode::Leader && core_.roomsAvailable()) {
+      if (group.groupId == ignoreGroupId_ && static_cast<int32_t>(ignoreUntilMs_ - now) > 0) return true;
+      if (core_.roomMode() != AudioCore::RoomMode::Follower || !sameHost(source, roomLeader_) || followGroupId_ != group.groupId) {
+        log_i("Folge der Gruppe von %s", IPAddress(source.sin_addr.s_addr).toString().c_str());
+      }
+      roomLeader_ = source;
+      roomLeader_.sin_port = htons(kRoomPort);
+      followGroupId_ = group.groupId;
+      memcpy(roomLeaderName_, group.leaderName, sizeof(group.leaderName));
+      roomLeaderName_[sizeof(roomLeaderName_) - 1] = 0;
+      lastJoinMs_ = now;
+      core_.setRoomMode(AudioCore::RoomMode::Follower);
+    }
+    return true;
+  }
+
+  // --- Ton vom Leiter ---
+  if (magic == kMagicRoomAudio) {
+    if (core_.roomMode() != AudioCore::RoomMode::Follower || length < sizeof(RoomAudioHeader) || !sameHost(source, roomLeader_)) {
+      return true;
+    }
+    RoomAudioHeader header;
+    std::memcpy(&header, packet, sizeof(header));
+    if (header.groupId != followGroupId_) return true;
+    static uint8_t clear[kMaxPacketBytes];
+    const uint8_t* pcm = packet + sizeof(header);
+    size_t pcmLength = length - sizeof(header);
+    if ((header.flags & kRoomFlagSealed) != 0) {
+      const auto result = crypto_.openRoom(packet, length, sizeof(header), header.groupId ^ kMagicRoomAudio, clear, pcmLength);
+      if (result != AudioCrypto::Result::Ok) {
+        if (result == AudioCrypto::Result::Rejected) authFailures_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+      }
+      pcm = clear;
+    } else if (crypto_.required()) {
+      authFailures_.fetch_add(1, std::memory_order_relaxed);
+      return true;
+    }
+    core_.syncLane().onPacket(header, pcm, pcmLength, now);
+    return true;
+  }
+  return false;
+}
+
+void AudioEngine::roomTaskEntry(void* self) { static_cast<AudioEngine*>(self)->roomTask(); }
+
+void AudioEngine::roomTask() {
+  static uint8_t sealed[RoomTap::kRoomPacketBytes + kCryptoOverhead];
+  static uint8_t incoming[kMaxPacketBytes + 1];
+  // Eigener Socket: Empfang mit 1 ms Zeitlimit ersetzt das Warten, dazwischen wird gesendet.
+  const int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+  sockaddr_in bindAddress = {};
+  bindAddress.sin_family = AF_INET;
+  bindAddress.sin_port = htons(kRoomPort);
+  bindAddress.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (fd < 0 || bind(fd, reinterpret_cast<sockaddr*>(&bindAddress), sizeof(bindAddress)) < 0) {
+    log_e("Raum-Socket konnte nicht geöffnet werden");
+    vTaskDelete(nullptr);
+    return;
+  }
+  timeval timeout = {0, 1000};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  roomFd_ = fd;
+
+  uint32_t lastInvite = 0;
+  uint32_t lastTime = 0;
+  std::vector<sockaddr_in> targets;
+  for (;;) {
+    // Empfangen (wartet höchstens 1 ms): Einladungen, Uhrabgleich, Ton vom Leiter
+    sockaddr_in source = {};
+    socklen_t sourceLength = sizeof(source);
+    const int received = recvfrom(fd, incoming, sizeof(incoming) - 1, 0, reinterpret_cast<sockaddr*>(&source), &sourceLength);
+    if (received >= 4) handleRoomPacket(fd, incoming, static_cast<size_t>(received), source);
+    else vTaskDelay(1);  // Zeitlimit: Kern kurz freigeben (Task-Watchdog, WLAN)
+
+    const uint32_t now = millis();
+    const AudioCore::RoomMode mode = core_.roomMode();
+
+    if (leaveRequested_.exchange(false) && mode == AudioCore::RoomMode::Follower) {
+      sockaddr_in leader;
+      {
+        RoomGuard guard(roomMutex_);
+        leader = roomLeader_;
+        ignoreGroupId_ = followGroupId_;
+        ignoreUntilMs_ = now + 30000;  // bis der Leiter das Mitglied gestrichen hat
+      }
+      for (int repeat = 0; repeat < 3; ++repeat) sendRoomGroup(kRoomLeave, leader);
+      core_.setRoomMode(AudioCore::RoomMode::Solo);
+      continue;
+    }
+
+    if (mode == AudioCore::RoomMode::Leader) {
+      {
+        RoomGuard guard(roomMutex_);
+        targets.clear();
+        for (const RoomMember& member : roomMembers_) targets.push_back(member.address);
+      }
+      const uint8_t* data;
+      size_t length;
+      // Höchstens 16 Pakete (40 ms Ton) am Stück, dann den Kern freigeben: Der Task-Watchdog will den
+      // Leerlauf-Task regelmäßig sehen, und WLAN sowie Webserver laufen auf demselben Kern.
+      for (int sent = 0; sent < 16 && core_.roomTap().takePacket(data, length); ++sent) {
+        const uint8_t* wire = data;
+        size_t wireLength = length;
+        if (crypto_.required()) {
+          // Kopf lesbar und geprüft, Ton verschlüsselt; Kennzeichen vorher setzen (gehört zur Prüfsumme)
+          RoomAudioHeader header;
+          std::memcpy(&header, data, sizeof(header));
+          header.flags |= kRoomFlagSealed;
+          if (!crypto_.sealRoom(reinterpret_cast<const uint8_t*>(&header), sizeof(header), data + sizeof(header),
+                                length - sizeof(header), sealed, wireLength)) {
+            continue;
+          }
+          wire = sealed;
+        }
+        for (const sockaddr_in& target : targets) {
+          sendto(fd, wire, wireLength, MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&target), sizeof(target));
+        }
+      }
+      if (now - lastInvite >= kInviteIntervalMs) {
+        lastInvite = now;
+        for (const sockaddr_in& target : targets) sendRoomGroup(kRoomJoin, target);
+      }
+    } else if (mode == AudioCore::RoomMode::Follower) {
+      sockaddr_in leader;
+      uint32_t groupId, joinedAt;
+      {
+        RoomGuard guard(roomMutex_);
+        leader = roomLeader_;
+        groupId = followGroupId_;
+        joinedAt = lastJoinMs_;
+      }
+      if (now - joinedAt > kFollowTimeoutMs) {
+        log_i("Leiter meldet sich nicht mehr: wieder allein");
+        core_.setRoomMode(AudioCore::RoomMode::Solo);
+        continue;
+      }
+      if (now - lastTime >= kTimeIntervalMs) {
+        lastTime = now;
+        RoomTimePacket time = {};
+        time.magic = kMagicRoomTime;
+        time.version = kProtocolVersion;
+        time.type = 0;
+        time.groupId = groupId;
+        time.errorUs = core_.syncLane().errorUs();
+        time.t1 = esp_timer_get_time();
+        sendto(fd, &time, sizeof(time), MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&leader), sizeof(leader));
+      }
+    }
+  }
+}
+
+void AudioEngine::roomStatusJson(JsonObject root) {
+  const AudioCore::RoomMode mode = core_.roomMode();
+  root["available"] = core_.roomsAvailable();
+  root["mode"] = mode == AudioCore::RoomMode::Leader ? "leader" : (mode == AudioCore::RoomMode::Follower ? "follower" : "solo");
+  if (roomMutex_ == nullptr) return;
+  RoomGuard guard(roomMutex_);
+  root["delayMs"] = roomDelayMs_;
+  if (mode == AudioCore::RoomMode::Leader) {
+    JsonArray members = root["members"].to<JsonArray>();
+    const uint32_t now = millis();
+    for (const RoomMember& member : roomMembers_) {
+      JsonObject entry = members.add<JsonObject>();
+      entry["ip"] = IPAddress(member.address.sin_addr.s_addr).toString();
+      entry["synced"] = member.lastSeenMs != 0 && now - member.lastSeenMs < 2000;
+      entry["errorUs"] = member.errorUs;
+    }
+  } else if (mode == AudioCore::RoomMode::Follower) {
+    root["leader"] = roomLeaderName_;
+    root["leaderIp"] = IPAddress(roomLeader_.sin_addr.s_addr).toString();
+    root["delayMs"] = 0;  // gibt der Leiter vor
+    root["errorUs"] = core_.syncLane().errorUs();
+    root["locked"] = core_.syncLane().locked();
+    root["rttUs"] = core_.clockSync().lastRttUs();
+    root["driftPpm"] = core_.clockSync().driftPpm();
+    root["relocks"] = core_.syncLane().relocks();
+  }
+}
+
+void AudioEngine::scanRooms(JsonArray out) {
+  // Eigener Socket mit freiem Port: Die Antworten (SKYR) kommen so hierher und nicht in den Netzwerk-Task.
+  const int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+  if (fd < 0) return;
+  int yes = 1;
+  setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+  timeval timeout = {0, 200000};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  sockaddr_in broadcast = {};
+  broadcast.sin_family = AF_INET;
+  broadcast.sin_port = htons(kQueryPort);
+  broadcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+  for (int repeat = 0; repeat < 2; ++repeat) {
+    sendto(fd, &kMagicQuery, sizeof(kMagicQuery), 0, reinterpret_cast<sockaddr*>(&broadcast), sizeof(broadcast));
+  }
+  const uint32_t start = millis();
+  const uint32_t ownIp = static_cast<uint32_t>(WiFi.localIP());
+  std::vector<uint32_t> seen;
+  while (millis() - start < 1200) {
+    char reply[400];
+    sockaddr_in from = {};
+    socklen_t fromLength = sizeof(from);
+    const int received = recvfrom(fd, reply, sizeof(reply) - 1, 0, reinterpret_cast<sockaddr*>(&from), &fromLength);
+    if (received <= 4) continue;
+    uint32_t magic;
+    std::memcpy(&magic, reply, sizeof(magic));
+    if (magic != kMagicReply || from.sin_addr.s_addr == ownIp) continue;
+    bool duplicate = false;
+    for (uint32_t ip : seen) duplicate |= ip == from.sin_addr.s_addr;
+    if (duplicate) continue;
+    seen.push_back(from.sin_addr.s_addr);
+    reply[received] = 0;
+    JsonDocument info;
+    JsonObject entry = out.add<JsonObject>();
+    entry["ip"] = IPAddress(from.sin_addr.s_addr).toString();
+    entry["name"] = deserializeJson(info, reply + 4) == DeserializationError::Ok ? info["name"].as<String>() : entry["ip"].as<String>();
+  }
+  close(fd);
+}
+
+}  // namespace skyaudio

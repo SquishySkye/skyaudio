@@ -16,6 +16,7 @@
 #include <cstdint>
 
 #include "equalizer.h"
+#include "room_sync.h"
 #include "stream_lane.h"
 #include "virtual_surround.h"
 
@@ -51,8 +52,21 @@ class AudioCore {
   // Netzwerk-Task: verarbeitet ein Paket und reicht es der Spur seines Senders weiter (oder einer freien).
   PacketResult onPacket(const uint8_t* data, size_t length, uint32_t nowMs);
 
-  // Audio-Task: erzeugt frames verschachtelte Stereo-Frames im Bereich -1..1.
-  void render(float* out, uint32_t frames, uint32_t nowMs);
+  // Audio-Task: erzeugt frames verschachtelte Stereo-Frames im Bereich -1..1. heardAtUs = eigene Uhrzeit (µs), zu
+  // der der erste Frame dieses Blocks aus dem DAC kommt; nur für mehrere Räume nötig (sonst 0).
+  void render(float* out, uint32_t frames, uint32_t nowMs, int64_t heardAtUs = 0);
+
+  // --- Mehrere Räume (siehe room_sync.h) ---
+  enum class RoomMode : uint8_t { Solo, Leader, Follower };
+  // Speicher für Raumbetrieb: Puffer des Folgers, Verzögerung und Paketring des Leiters.
+  void initRooms(StereoFrame* syncRing, uint32_t syncCapacity, float* delayLine, uint32_t delayFrames,
+                 uint8_t* packetRing, uint32_t packetSlots);
+  bool roomsAvailable() const { return roomsReady_; }
+  void setRoomMode(RoomMode mode);
+  RoomMode roomMode() const { return static_cast<RoomMode>(roomMode_.load(std::memory_order_relaxed)); }
+  RoomTap& roomTap() { return tap_; }
+  SyncLane& syncLane() { return sync_; }
+  ClockSync& clockSync() { return clock_; }
 
   // Beliebiger Task: übernimmt neue Einstellungen zum nächsten Audio-Block (für alle Spuren).
   void setParams(const DspParams& params);
@@ -153,6 +167,14 @@ class AudioCore {
   uint32_t ratePlaying_ = 48000;
   // Pausenbitten an den Netzwerk-Task: je Spur der Sender, 0 = keine offen
   std::atomic<uint32_t> pauseRequest_[kMaxLanes] = {};
+
+  // Mehrere Räume
+  RoomTap tap_;
+  SyncLane sync_;
+  ClockSync clock_;
+  bool roomsReady_ = false;
+  std::atomic<uint8_t> roomMode_{0};
+  uint8_t roomModeSeen_ = 0;   // Audio-Task: zuletzt angewandter Modus (Wechsel = Verzögerung neu füllen)
 
   Equalizer equalizer_;
   VirtualSurround surround_;

@@ -180,6 +180,30 @@ font-weight:600;transition:transform .35s cubic-bezier(.2,1.3,.4,1);max-width:90
     gilt das nur, solange es spielt. „Pausieren“ hält die Wiedergabe am anderen Gerät an (PC, Handy, Windows-App).</p>
   </section>
 
+  <!-- Mehrere Räume synchron: dieses Gerät führt eine Gruppe oder folgt einer -->
+  <section class="card" id="roomsCard">
+    <h2>Räume</h2>
+    <p class="note" id="roomsState"></p>
+    <div id="roomsLeader">
+      <div class="list" id="roomMembers"></div>
+      <div class="row">
+        <button id="roomScan">Räume suchen</button>
+        <span class="note" id="roomScanState"></span>
+      </div>
+      <div class="list" id="roomFound"></div>
+      <div class="row">
+        <label for="roomDelay">Gruppenverzögerung</label>
+        <input type="range" id="roomDelay" min="60" max="400" step="10">
+        <span class="value" id="roomDelayValue"></span>
+      </div>
+      <p class="note">Alle Räume der Gruppe spielen um diese Zeit verzögert, damit der Ton rechtzeitig überall ist. Kürzer = weniger
+        Verzögerung, länger = sicherer bei schwachem WLAN. Jeder Raum behält seine eigene Lautstärke, seinen EQ und Raumklang.</p>
+    </div>
+    <div id="roomsFollower" hidden>
+      <button id="roomLeave" class="danger">Gruppe verlassen</button>
+    </div>
+  </section>
+
   <section class="card">
     <h2>Equalizer</h2>
     <div class="row">
@@ -530,6 +554,91 @@ function renderSources(sources) {
 }
 let lastStatusMaxSources = 0;
 
+// --- Räume (mehrere Empfänger synchron) ---
+function roomMembers() {
+  return (config && config.rooms && config.rooms.members) || [];
+}
+
+function saveRoomMembers(members) {
+  config.rooms.members = members;
+  saveConfig({rooms: {members}}, members.length ? "Gruppe gespeichert" : "Gruppe aufgelöst");
+}
+
+function syncText(errorUs) {
+  const ms = Math.abs(errorUs) / 1000;
+  return ms < 1 ? `synchron (±${ms.toFixed(2).replace(".", ",")} ms)` : `±${ms.toFixed(1).replace(".", ",")} ms`;
+}
+
+function renderRooms(room) {
+  if (!room) return;
+  const card = $("roomsCard");
+  card.hidden = room.available === false;
+  if (card.hidden) return;
+  const follower = room.mode === "follower";
+  $("roomsLeader").hidden = follower;
+  $("roomsFollower").hidden = !follower;
+  if (follower) {
+    $("roomsState").textContent = `Spielt synchron mit „${room.leader || room.leaderIp}“: ` +
+      (room.locked ? syncText(room.errorUs) : "rastet ein …") + ` · Laufzeit ${(room.rttUs / 1000).toFixed(1).replace(".", ",")} ms`;
+    return;
+  }
+  const members = room.members || [];
+  $("roomsState").textContent = members.length
+    ? `Dieses Gerät führt die Gruppe mit ${members.length} weiteren ${members.length === 1 ? "Raum" : "Räumen"}.`
+    : "Noch keine Gruppe. „Räume suchen“ findet andere SkyAudio-Empfänger im Netz.";
+  const list = $("roomMembers");
+  list.innerHTML = "";
+  for (const member of members) {
+    const item = document.createElement("div");
+    item.className = "item";
+    const text = document.createElement("span");
+    const known = lastFoundRooms.find(found => found.ip === member.ip);
+    text.textContent = (known ? known.name + " · " : "") + member.ip;
+    const state = document.createElement("small");
+    state.textContent = member.synced ? " " + syncText(member.errorUs) : " meldet sich nicht";
+    text.append(state);
+    const remove = document.createElement("button");
+    remove.className = "icon danger";
+    remove.textContent = "Entfernen";
+    remove.addEventListener("click", () => saveRoomMembers(roomMembers().filter(ip => ip !== member.ip)));
+    item.append(text, remove);
+    list.append(item);
+  }
+}
+
+let lastFoundRooms = [];
+async function scanRooms() {
+  $("roomScan").disabled = true;
+  $("roomScanState").textContent = "Suche …";
+  try {
+    const result = await api("/api/rooms/scan");
+    lastFoundRooms = result.found || [];
+    const list = $("roomFound");
+    list.innerHTML = "";
+    const candidates = lastFoundRooms.filter(found => !roomMembers().includes(found.ip));
+    $("roomScanState").textContent = candidates.length ? "" : "Keine weiteren Empfänger gefunden.";
+    for (const found of candidates) {
+      const item = document.createElement("div");
+      item.className = "item";
+      const text = document.createElement("span");
+      text.textContent = `${found.name} · ${found.ip}`;
+      const add = document.createElement("button");
+      add.className = "icon";
+      add.textContent = "Hinzufügen";
+      add.addEventListener("click", () => {
+        saveRoomMembers([...roomMembers(), found.ip]);
+        item.remove();
+      });
+      item.append(text, add);
+      list.append(item);
+    }
+  } catch (error) {
+    $("roomScanState").textContent = error.message;
+  } finally {
+    $("roomScan").disabled = false;
+  }
+}
+
 // --- Schieberegler-Füllung ---
 // Die Rinne ist zwischen --a und --b gefüllt: bei Reglern mit negativem Bereich (Balance, EQ, Vorverstärkung)
 // vom Nullpunkt bis zum Wert, sonst vom Minimum bis zum Wert. CSS kann den Wert eines Reglers nicht selbst lesen.
@@ -750,6 +859,9 @@ function applyConfig() {
   $("pinLed").value = config.pins.led;
   $("pinBattery").value = config.pins.battery ?? -1;
   config.mix = config.mix || {mode: 2, priority: "", fadeMs: 400, devices: []};
+  config.rooms = config.rooms || {members: [], delayMs: 150};
+  $("roomDelay").value = config.rooms.delayMs ?? 150;
+  $("roomDelayValue").textContent = $("roomDelay").value + " ms";
   $("mixMode").value = String(config.mix.mode ?? 2);
   $("fadeMs").value = config.mix.fadeMs ?? 400;
   $("fadeMsValue").textContent = $("fadeMs").value + " ms";
@@ -819,6 +931,7 @@ function updateStatus(status) {
   $("title").textContent = status.name;
   lastStatusMaxSources = status.maxSources || 1;
   if (config) renderSources(status.sources || []);
+  if (config) renderRooms(status.room);
   document.title = status.name;
   const stream = status.stream;
 
@@ -1137,6 +1250,23 @@ function wire() {
     }
   });
   $("ecoIdle").addEventListener("change", () => saveConfig({ecoIdle: $("ecoIdle").checked}));
+  // Mehrere Räume
+  $("roomScan").addEventListener("click", scanRooms);
+  $("roomLeave").addEventListener("click", async () => {
+    try {
+      await api("/api/rooms/leave", {});
+      toast("Gruppe verlassen");
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+  const sendRoomDelay = throttled(() => saveConfig({rooms: {delayMs: config.rooms.delayMs}}));
+  $("roomDelay").addEventListener("input", () => {
+    config.rooms.delayMs = Number($("roomDelay").value);
+    $("roomDelayValue").textContent = config.rooms.delayMs + " ms";
+    sendRoomDelay();
+  });
+
   // Mehrere Geräte
   $("mixMode").addEventListener("change", () => {
     config.mix.mode = Number($("mixMode").value);

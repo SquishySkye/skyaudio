@@ -38,6 +38,7 @@ config = {
     "ecoIdle": True,
     "ledMode": 1,  # Status-LED: 0 aus, 1 nur ohne Verbindung, 2 immer
     # Mehrere Geräte: Modus 2 = andere stumm, Vorranggerät, Überblendzeit, gemerkte Geräte mit Lautstärke
+    "rooms": {"members": ["192.168.2.162"], "delayMs": 150, "groupId": 12345},
     "mix": {"mode": 2, "priority": "", "fadeMs": 400,
             "devices": [{"id": "a1b2c3d4e5f60718", "name": "Arbeits-PC", "volume": 0.8},
                         {"id": "0f1e2d3c4b5a6978", "name": "Laptop", "volume": 1.0}]},
@@ -63,6 +64,8 @@ def status() -> dict:
         "battery": {"present": True, "volts": 3.87, "percent": 61, "fullOrCharging": False},
         "power": {"eco": False, "cpuMhz": 240},
         "maxSources": 4,
+        "room": {"available": True, "mode": "leader", "delayMs": config["rooms"]["delayMs"],
+                 "members": [{"ip": ip, "synced": True, "errorUs": 180} for ip in config["rooms"]["members"]]},
         "sources": [
             {"id": "a1b2c3d4e5f60718", "name": "Arbeits-PC", "state": "playing", "rate": 48000, "bits": 24, "level": wave,
              "gain": 0.0, "role": "stumm", "fillMs": 31.0, "underruns": 0},
@@ -107,6 +110,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         elif self.path == "/api/status":
             self.reply(status())
+        elif self.path == "/api/rooms/scan":
+            # Andere Empfänger im Netz (Karte "Räume")
+            self.reply({"found": [{"ip": "192.168.2.162", "name": "Wohnzimmer"}, {"ip": "192.168.2.170", "name": "Bad"}]})
         elif self.path == "/api/config":
             self.reply(config)
         elif self.path == "/api/wifi/scan":

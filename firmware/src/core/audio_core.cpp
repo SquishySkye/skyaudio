@@ -27,6 +27,19 @@ struct SpinGuard {
 
 }  // namespace
 
+void AudioCore::initRooms(StereoFrame* syncRing, uint32_t syncCapacity, float* delayLine, uint32_t delayFrames,
+                          uint8_t* packetRing, uint32_t packetSlots) {
+  sync_.init(syncRing, syncCapacity);
+  tap_.init(delayLine, delayFrames, packetRing, packetSlots);
+  roomsReady_ = true;
+}
+
+void AudioCore::setRoomMode(RoomMode mode) {
+  if (!roomsReady_) mode = RoomMode::Solo;
+  if (mode == RoomMode::Follower && roomMode() != RoomMode::Follower) clock_.reset();
+  roomMode_.store(static_cast<uint8_t>(mode), std::memory_order_relaxed);
+}
+
 void AudioCore::init(StereoFrame* const* rings, uint32_t ringCapacity, int lanes) {
   laneCount_ = std::max(1, std::min(lanes, kMaxLanes));
   for (int i = 0; i < laneCount_; ++i) lanes_[i].init(rings[i], ringCapacity);
@@ -67,6 +80,9 @@ AudioCore::PacketResult AudioCore::onPacket(const uint8_t* data, size_t length, 
     statMalformed_.fetch_add(1, std::memory_order_relaxed);
     return PacketResult::Ignored;
   }
+
+  // Als Folger spielt der Raum nur, was der Leiter schickt; eigene Sender kommen nicht dazwischen.
+  if (roomMode() == RoomMode::Follower) return PacketResult::Ignored;
 
   // Gerätekennung und Name: nur merken, belegt keine Spur.
   if (header.type == static_cast<uint8_t>(PacketType::Hello)) {
@@ -372,15 +388,40 @@ SKYAUDIO_HOT void AudioCore::applyOutputStage(float* out, uint32_t frames) {
   peakRight_.store(std::max(peakRight, peakRight_.load(std::memory_order_relaxed) * 0.95f), std::memory_order_relaxed);
 }
 
-SKYAUDIO_HOT void AudioCore::render(float* out, uint32_t frames, uint32_t nowMs) {
+SKYAUDIO_HOT void AudioCore::render(float* out, uint32_t frames, uint32_t nowMs, int64_t heardAtUs) {
   // Größere Blöcke (Tests) in Stücken: Die Zwischenablage je Spur ist kMaxBlockFrames groß.
   while (frames > kMaxBlockFrames) {
-    render(out, kMaxBlockFrames, nowMs);
+    render(out, kMaxBlockFrames, nowMs, heardAtUs);
     out += kMaxBlockFrames * 2;
     frames -= kMaxBlockFrames;
+    heardAtUs += static_cast<int64_t>(kMaxBlockFrames) * 1000000 / ratePlaying_;
   }
 
   applyPendingParams();
+
+  const RoomMode mode = roomMode();
+  if (static_cast<uint8_t>(mode) != roomModeSeen_) {
+    roomModeSeen_ = static_cast<uint8_t>(mode);
+    tap_.restartAudio();  // neue Rolle: Verzögerung leer beginnen (kein alter Rest); Paketring bleibt
+  }
+
+  // --- Folger: das Signal des Leiters zeitgenau, dann die eigene Klangkette (Lautstärke, EQ dieses Raums) ---
+  if (mode == RoomMode::Follower) {
+    if (sync_.active(nowMs) && sync_.sourceRate() != ratePlaying_) {
+      ratePlaying_ = sync_.sourceRate();
+      outputRate_.store(ratePlaying_, std::memory_order_relaxed);
+      eqNeedsConfigure_ = true;
+      applyPendingParams();
+    }
+    sync_.render(out, frames, heardAtUs, ratePlaying_, clock_, nowMs);
+    if (!sync_.active(nowMs) && !sync_.locked()) {
+      peakLeft_.store(0.f, std::memory_order_relaxed);
+      peakRight_.store(0.f, std::memory_order_relaxed);
+    }
+    surround_.process(out, frames, params_.surround);
+    applyOutputStage(out, frames);
+    return;
+  }
 
   // Ausgaberate: Solange etwas läuft, bleibt sie (ein Wechsel würde den I2S-Takt umstellen und knacken).
   // Fängt nach Ruhe etwas an, gibt die erste aktive Spur die Rate vor; andere Raten rechnet ihre Spur um.
@@ -442,6 +483,13 @@ SKYAUDIO_HOT void AudioCore::render(float* out, uint32_t frames, uint32_t nowMs)
   }
   if (focus >= 0) focus_.store(focus, std::memory_order_relaxed);
 
+  // --- Leiter: Signal an die anderen Räume, eigene Ausgabe um die Gruppenverzögerung später ---
+  // Nach dem Ende des Tons noch so lange weiter, bis die Verzögerung leer gespielt ist.
+  if (mode == RoomMode::Leader && (anySound || tap_.draining())) {
+    tap_.process(out, frames, heardAtUs, ratePlaying_);
+    anySound = true;
+  }
+
   // Alles ruht und ist ausgeblendet: nichts weiter rechnen (spart Akku in der Powerbank).
   if (!anySound) {
     peakLeft_.store(0.f, std::memory_order_relaxed);
@@ -475,6 +523,15 @@ int AudioCore::focusLane() const {
 
 StreamStats AudioCore::stats() const {
   StreamStats s = lanes_[focusLane()].stats();
+  if (roomMode() == RoomMode::Follower) {
+    // Folger: Zustand und Rate der Raum-Spur (für Anzeige, Stummschalt-Pin und Energiesparen)
+    const bool playing = sync_.locked();
+    s.state = playing ? StreamState::Playing : StreamState::Idle;
+    s.sampleRate = outputRate_.load(std::memory_order_relaxed);
+    s.peakLeft = peakLeft_.load(std::memory_order_relaxed);
+    s.peakRight = peakRight_.load(std::memory_order_relaxed);
+    return s;
+  }
   // Zustand des ganzen Geräts: spielt irgendwer, spielt das Gerät (für Stummschalt-Pin und Energiesparen).
   StreamState state = StreamState::Idle;
   uint32_t packets = 0, bytes = 0, late = 0, rejected = statRejected_.load(std::memory_order_relaxed);

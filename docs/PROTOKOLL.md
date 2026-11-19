@@ -99,3 +99,33 @@ frei, damit Sender auch ohne Passwort Zustand und Lautstärke sehen und ändern 
 Ohne Audio-Passwort ist der Ton **nicht verschlüsselt**: Wer im selben Netz ist, kann mithören oder selbst senden,
 sobald gerade niemand sendet. Mit Audio-Passwort ist der Ton geschützt (siehe „Verschlüsselt“ oben). HTTP bleibt
 unverschlüsselt; in fremden WLANs deshalb ein Web-Passwort setzen und keine Einstellungen über fremde Netze ändern.
+
+## Mehrere Geräte gleichzeitig
+
+Bis zu 4 Sender spielen gleichzeitig (eine Spur je Sender, mit PSRAM). Sender melden sich alle 2 s mit einem
+**Hello** (Pakettyp 2, gleicher Kopf wie Audio, mit Passwort mitverschlüsselt):
+
+| Feld | Typ | Bedeutung |
+|---|---|---|
+| deviceId | u64 | bleibt über Neustarts gleich (Linux `~/.config/skyaudio/device-id`, Android/Windows in den Einstellungen) |
+| name | 32 Byte UTF-8 | Anzeigename (Rechnername, Gerätename des Handys) |
+
+**Pausenbitte** Gerät → Sender, wenn ein anderes Gerät Vorrang hat und der Modus „pausieren“ gilt:
+`[SKYC][u8 Version][u8 Befehl 1 = Pause][u16 frei][u32 senderId]`, dreimal gesendet.
+
+## Mehrere Räume synchron (Port 7356)
+
+Ein Empfänger führt die Gruppe, die anderen folgen. Sender schicken nur an den Leiter. Eigener Socket auf 7356,
+den nur der Raum-Task benutzt.
+
+- **SKYG** Leiter → Folger jede Sekunde (Einladung + Herzschlag), Folger → Leiter beim Verlassen:
+  `[SKYG][u8 Version][u8 Befehl 1 = beitreten, 2 = verlassen][u8 Flags][u8 frei][u32 Gruppe][u32 Verzögerung ms][32 Byte Name]`.
+  Mit Passwort nur geprüft angenommen (AES-GCM-Prüfsumme über das ganze Paket).
+- **SKYT** Uhrabgleich, Folger viermal je Sekunde: `[SKYT][u8 Version][u8 0 = Frage, 1 = Antwort][u16][u32 Gruppe][i32 Abweichung µs][i64 t1][i64 t2]`.
+  offset = t2 − (t1 + t3)/2; der Folger nimmt die Messung mit der kürzesten Laufzeit und eine Ausgleichsgerade
+  über die letzte Minute (Gangabweichung der Quarze).
+- **SKYM** Ton des Leiters: `[SKYM][u8 Version][u8 Format][u8 Kanäle][u8 Flags][u32 Rate][u32 Gruppe][u32 Frame][i64 Spielzeit µs]` +
+  120 Frames S24 (verschlüsselt, wenn Flags & 1: danach Nonce 12 + Chiffrat + Prüfsumme 16, Kopf ist AAD).
+  Frame `Frame` erklingt in allen Räumen zur Leiterzeit `Spielzeit` (= Mischzeitpunkt + Gruppenverzögerung).
+
+Gemessen im Host-Test (Folgeuhr +80 ppm, WLAN 2–25 ms Laufzeit, 3 % Verlust): nach 30 s ±0,3 ms, nach 60 s ±0,03 ms.
