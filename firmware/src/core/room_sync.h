@@ -29,7 +29,9 @@ constexpr uint32_t kMagicRoomAudio = 0x4D594B53;  // "SKYM": Leiter → Folger, 
 constexpr uint32_t kMagicRoomTime = 0x54594B53;   // "SKYT": Uhrabgleich Folger ↔ Leiter
 constexpr uint32_t kMagicRoomGroup = 0x47594B53;  // "SKYG": Gruppe beitreten/verlassen
 constexpr uint8_t kRoomFlagSealed = 1;            // Rest des Pakets ist AES-GCM-verschlüsselt (Audio-Passwort)
-constexpr uint32_t kRoomFramesPerPacket = 120;    // 2,5 ms bei 48 kHz, wie die Sender
+// 200 Frames (4,2 ms bei 48 kHz): 240 statt 400 Pakete pro Sekunde und Raum schonen Funk und Prozessor; mit Kopf und
+// Verschlüsselung 1260 Byte, also noch ohne Aufteilung im WLAN.
+constexpr uint32_t kRoomFramesPerPacket = 200;
 
 // Kopf eines Tonpakets des Leiters. Danach PCM (format, channels), bei kRoomFlagSealed verschlüsselt.
 struct RoomAudioHeader {
@@ -67,13 +69,17 @@ struct RoomGroupPacket {
   uint32_t magic;
   uint8_t version;
   uint8_t command;
-  uint8_t flags;        // kRoomFlagSealed: danach Nonce + Prüfsumme (siehe AudioCrypto::sealRoom)
+  uint8_t flags;        // kRoomFlagSealed: die ersten kRoomGroupClear Byte bleiben lesbar (geprüft), leaderName
+                        // wird verschlüsselt; dazwischen die Nonce, am Ende die Prüfsumme (AudioCrypto::sealRoom)
   uint8_t reserved;
   uint32_t groupId;
   uint32_t delayMs;     // Verzögerung der Gruppe (Leiter gibt sie vor)
   char leaderName[kDeviceNameBytes];
 };
 static_assert(sizeof(RoomGroupPacket) == 48, "Wire-Format: Gruppe");
+// Lesbarer Teil einer Einladung; der Name dahinter ist der verschlüsselte Inhalt. Nie leer verschlüsseln: Die
+// AES-Hardware des ESP32-S3 (mit DMA) wartet bei Länge 0 sonst endlos (Task-Watchdog, Neustart).
+constexpr size_t kRoomGroupClear = 16;
 
 // --- Uhrabgleich des Folgers ---
 class ClockSync {
@@ -89,7 +95,7 @@ class ClockSync {
   int64_t lastRttUs() const { return lastRtt_.load(std::memory_order_relaxed); }
 
  private:
-  static constexpr int kWindow = 8;  // Bestwert (kürzeste Laufzeit) aus den letzten 8 Messungen
+  static constexpr int kWindow = 16;  // Bestwert (kürzeste Laufzeit) aus den letzten 16 Messungen (4 s)
   struct Sample {
     int64_t localUs = 0;
     int64_t offset = 0;
@@ -134,6 +140,8 @@ class SyncLane {
 
   bool active(uint32_t nowMs) const;
   uint32_t sourceRate() const { return rate_.load(std::memory_order_relaxed); }
+  // Geschätzte echte Frame-Rate des Leiters (Hz, in Leiterzeit); 0 = noch keine Schätzung.
+  double measuredRate() const { return rateEstimate_.load(std::memory_order_relaxed); }
   int32_t errorUs() const { return errorUs_.load(std::memory_order_relaxed); }  // + = zu spät
   bool locked() const { return locked_.load(std::memory_order_relaxed); }
   uint32_t relocks() const { return relocks_.load(std::memory_order_relaxed); }
@@ -142,8 +150,13 @@ class SyncLane {
  private:
   static constexpr uint32_t kTimeoutMs = 500;     // so lange ohne Paket: Ton ausblenden
   static constexpr double kRelockSeconds = 0.020; // größere Abweichung: springen statt nachregeln
-  static constexpr double kPullSeconds = 0.5;     // Restabweichung in etwa 0,5 s ausregeln
-  static constexpr double kMaxCorrectionPpm = 1000.0;
+  static constexpr double kPullSeconds = 0.5;     // Restabweichung in etwa 0,5 s ausregeln (P-Anteil)
+  // I-Anteil: zieht eine bleibende Ratenabweichung (Leiter-Takt, Fehler der Gang-Schätzung) in ~10 s heraus.
+  // Gemessen schwankte die echte Rate des Leiters zwischen Läufen (−1338 / −2246 ppm), die Schätzung allein
+  // braucht ~30 s; ohne I-Anteil lief die Abweichung in der Zeit bis zum Neu-Einrasten (20 ms).
+  static constexpr double kIntegralSeconds = 10.0;
+  static constexpr double kMaxCorrectionPpm = 3000.0;  // ±3000 ppm = ±5 Cent, unhörbar
+  double integral_ = 0.0;  // ∫ Abweichung dt in Sekunden² (nur Audio-Task)
 
   bool pullFrame(float& left, float& right);
 
@@ -155,6 +168,18 @@ class SyncLane {
   uint32_t anchorFrame_ = 0;
   int64_t anchorPlayAt_ = 0;
   std::atomic<uint32_t> rate_{48000};
+  // Echte Frame-Rate des Leiters in Leiterzeit, geschätzt aus Frame-Nummer gegen Spielzeit der Pakete (0 = noch
+  // keine). Der I2S-Takt des ESP32-S3 liegt gemessen 2246 ppm unter 48 kHz, die Regelung darf nur ±1000 ppm
+  // nachziehen: Ohne diese Schätzung lief der Folger langsam weg und musste alle ~80 s neu einrasten.
+  static constexpr int kRatePoints = 32;   // je ein Punkt pro Sekunde Spielzeit → Schätzung über ~30 s
+  struct RatePoint {
+    uint32_t frame = 0;
+    int64_t playAtUs = 0;
+  };
+  RatePoint ratePoints_[kRatePoints];
+  int rateNext_ = 0;
+  int rateCount_ = 0;
+  std::atomic<double> rateEstimate_{0.0};
   std::atomic<uint32_t> lastPacketMs_{0};
   std::atomic<bool> haveAnchor_{false};
   std::atomic<uint32_t> resetRequest_{0};  // Netzwerk-Task bittet den Audio-Task, neu einzurasten

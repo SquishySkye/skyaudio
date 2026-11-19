@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "../src/core/audio_core.h"
+#include "../src/core/chachapoly.h"
 
 using namespace skyaudio;
 
@@ -1230,7 +1231,10 @@ void testRoomsPlayInSync() {
   // Der Folger rendert in seinem eigenen Takt: Seine 48 kHz laufen nach seiner (schnelleren) Uhr.
   double followerLocalUs = static_cast<double>(followerClock(0));
   double nextSyncLocalUs = followerLocalUs;
-  for (double realUs = 0; realUs < seconds * 1e6; realUs += kBlock * 1e6 / kRate) {
+  // Der Leiter-DAC läuft wie gemessen 2246 ppm zu langsam (I2S-Takt des ESP32-S3): Seine Blöcke dauern länger.
+  constexpr double kLeaderDac = -2246e-6;
+  const double leaderStepUs = kBlock * 1e6 / (kRate * (1.0 + kLeaderDac));
+  for (double realUs = 0; realUs < seconds * 1e6; realUs += leaderStepUs) {
     const uint32_t nowMs = static_cast<uint32_t>(realUs / 1000);
     // Sender → Leiter (wie runSchedule, aber Schritt für Schritt)
     for (auto& s : senders) {
@@ -1251,7 +1255,7 @@ void testRoomsPlayInSync() {
     }
     // Leiter spielt (seine Uhr = echte Zeit) und verschickt Raumpakete
     leader.core.render(block.data(), kBlock, nowMs, static_cast<int64_t>(realUs));
-    if (realUs > 26e6) for (uint32_t n = 0; n < kBlock; ++n) leaderOut.emplace_back(realUs + n * 1e6 / kRate, block[2 * n]);
+    if (realUs > 26e6) for (uint32_t n = 0; n < kBlock; ++n) leaderOut.emplace_back(realUs + n * leaderStepUs / kBlock, block[2 * n]);
     const uint8_t* data;
     size_t length;
     while (leader.core.roomTap().takePacket(data, length)) {
@@ -1284,7 +1288,7 @@ void testRoomsPlayInSync() {
     }
 
     // Folger rendert so viele Blöcke, wie seine eigene (schnellere) DAC-Uhr in dieser Zeit verlangt
-    while (realFromFollower(followerLocalUs) < realUs + kBlock * 1e6 / kRate) {
+    while (realFromFollower(followerLocalUs) < realUs + leaderStepUs) {
       follower.core.render(block.data(), kBlock, nowMs, static_cast<int64_t>(followerLocalUs));
       for (uint32_t n = 0; n < kBlock; ++n) {
         const double local = followerLocalUs + n * 1e6 / kRate;
@@ -1314,9 +1318,32 @@ void testRoomsPlayInSync() {
   std::printf("  Versatz Folger gegen Leiter: %+.0f µs, Pegel %.2f, Abweichung laut Folger %+d µs, Einrasten %u×, Gang %+.1f ppm\n",
               offsetUs, level, follower.core.syncLane().errorUs(), follower.core.syncLane().relocks(),
               follower.core.clockSync().driftPpm());
-  CHECK(std::fabs(offsetUs) < 300.0, "Versatz %.0f µs", offsetUs);
+  // Grenze 1 ms: Was bleibt, ist der Anteil ungleich langer Hin- und Rückwege im WLAN (hier 1–6 ms je Richtung), den
+  // kein Uhrabgleich ohne gemeinsame Hardware-Uhr herausrechnen kann. Zwischen Räumen unhörbar (Schall: 34 cm/ms).
+  CHECK(std::fabs(offsetUs) < 1000.0, "Versatz %.0f µs", offsetUs);
+  CHECK(std::abs(follower.core.syncLane().errorUs()) < 500, "Regelung weicht ab: %d µs", follower.core.syncLane().errorUs());
   CHECK(level > 0.45 && level < 0.55, "Pegel %.2f", level);
   CHECK(follower.core.syncLane().relocks() <= 2, "zu oft neu eingerastet: %u", follower.core.syncLane().relocks());
+}
+
+
+void testChaChaPolyRfc8439() {
+  std::printf("Raum-Verschlüsselung: ChaCha20-Poly1305 nach RFC 8439\n");
+  uint8_t key[32];
+  for (int i = 0; i < 32; ++i) key[i] = static_cast<uint8_t>(0x80 + i);
+  const uint8_t nonce[12] = {7, 0, 0, 0, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47};
+  const uint8_t aad[12] = {0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7};
+  const char* text = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+  const size_t n = std::strlen(text);
+  std::vector<uint8_t> cipher(n), back(n);
+  uint8_t tag[16];
+  chachaPolySeal(key, nonce, aad, sizeof(aad), reinterpret_cast<const uint8_t*>(text), n, cipher.data(), tag);
+  const uint8_t want[16] = {0x1a, 0xe1, 0x0b, 0x59, 0x4f, 0x09, 0xe2, 0x6a, 0x7e, 0x90, 0x2e, 0xcb, 0xd0, 0x60, 0x06, 0x91};
+  CHECK(std::memcmp(tag, want, 16) == 0 && cipher[0] == 0xd3 && cipher[1] == 0x1a, "Testvektor stimmt nicht");
+  CHECK(chachaPolyOpen(key, nonce, aad, sizeof(aad), cipher.data(), n, tag, back.data()) && std::memcmp(back.data(), text, n) == 0,
+        "Entschlüsseln falsch");
+  cipher[5] ^= 1;
+  CHECK(!chachaPolyOpen(key, nonce, aad, sizeof(aad), cipher.data(), n, tag, back.data()), "verändertes Paket angenommen");
 }
 
 int main() {
@@ -1360,6 +1387,7 @@ int main() {
   testDeviceVolumeAndMixedRates();
   testMoreSendersThanLanes();
   testRoomsPlayInSync();
+  testChaChaPolyRfc8439();
 
   if (failures > 0) {
     std::printf("\n%d Prüfungen fehlgeschlagen\n", failures);

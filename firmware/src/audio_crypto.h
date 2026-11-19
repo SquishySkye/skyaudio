@@ -6,7 +6,7 @@
 #pragma once
 
 #include <Arduino.h>
-#include <mbedtls/gcm.h>
+#include "core/aes_gcm.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -44,7 +44,8 @@ class AudioCrypto {
   bool acceptCounter(uint32_t senderId, uint64_t session, uint32_t counter);
 
   SemaphoreHandle_t mutex_ = nullptr;
-  mbedtls_gcm_context gcm_;
+  // AES-256-GCM in Software (core/aes_gcm.h): Die AES-Hardware des ESP32-S3 hing unter Last endlos (Task-Watchdog)
+  AesGcm gcm_;
   bool enabled_ = false;
 
   // Wiederholungsschutz je Stream: höchster gesehener Zähler und ein Bitfeld der 1024 davor. So groß, damit
@@ -64,6 +65,7 @@ class AudioCrypto {
   };
   ReplayWindow windows_[kReplayStreams];
   uint32_t useCounter_ = 0;
+  uint8_t roomKey_[kKeyBytes] = {};  // ChaCha20-Poly1305 für die Räume (keine AES-Hardware, siehe chachapoly.h)
   uint64_t roomSession_ = 0;   // Zufallsteil der eigenen Raum-Nonces (neu bei jedem Start)
   uint32_t roomCounter_ = 0;
 };

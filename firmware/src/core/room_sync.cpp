@@ -126,6 +126,27 @@ void SyncLane::onPacket(const RoomAudioHeader& header, const uint8_t* pcm, size_
     rate_.store(header.sampleRate, std::memory_order_relaxed);
     pendingStart_ = header.frameIndex;
     resetRequest_.fetch_add(1, std::memory_order_release);
+    rateCount_ = 0;  // neue Quelle bzw. Sprung: Ratenschätzung von vorn
+    rateEstimate_.store(0.0, std::memory_order_relaxed);
+  }
+
+  // Ratenschätzung: einmal je Sekunde Spielzeit einen Punkt merken, Rate = Frames / Zeit vom ältesten zum neuesten.
+  // Die Zeitstempel zittern um ~1–2 ms (Takt der Leiter-Wiedergabe); über 30 s sind das < 70 ppm, den Rest regelt
+  // die Korrektur in render().
+  const RatePoint* newest = rateCount_ > 0 ? &ratePoints_[(rateNext_ + kRatePoints - 1) % kRatePoints] : nullptr;
+  if (newest == nullptr || header.playAtUs - newest->playAtUs >= 1000000) {
+    ratePoints_[rateNext_] = RatePoint{header.frameIndex, header.playAtUs};
+    rateNext_ = (rateNext_ + 1) % kRatePoints;
+    rateCount_ = std::min(rateCount_ + 1, kRatePoints);
+    const RatePoint& oldest = ratePoints_[(rateNext_ + kRatePoints - rateCount_) % kRatePoints];
+    const RatePoint& latest = ratePoints_[(rateNext_ + kRatePoints - 1) % kRatePoints];
+    const int64_t spanUs = latest.playAtUs - oldest.playAtUs;
+    if (spanUs >= 4000000) {
+      const double estimate = static_cast<double>(static_cast<int32_t>(latest.frame - oldest.frame)) * 1e6 /
+                              static_cast<double>(spanUs);
+      // Mehr als ±0,5 % daneben ist kein Quarz mehr, sondern ein Fehler (Leiter neu gestartet o. ä.)
+      if (std::fabs(estimate / header.sampleRate - 1.0) < 0.005) rateEstimate_.store(estimate, std::memory_order_relaxed);
+    }
   }
 
   anchorSeq_.fetch_add(1, std::memory_order_acq_rel);
@@ -212,7 +233,9 @@ SKYAUDIO_HOT void SyncLane::render(float* out, uint32_t frames, int64_t heardAtU
     anchorPlayAt = anchorPlayAt_;
   } while ((before & 1) != 0 || anchorSeq_.load(std::memory_order_acquire) != before);
 
-  const double rate = static_cast<double>(rate_.load(std::memory_order_relaxed));
+  // Echte Rate des Leiters, sobald geschätzt (siehe onPacket), sonst die angegebene
+  const double measured = rateEstimate_.load(std::memory_order_relaxed);
+  const double rate = measured > 0 ? measured : static_cast<double>(rate_.load(std::memory_order_relaxed));
   // Welcher Frame des Leiters ist zu heardAtUs dran? Alles relativ zum Bezugsframe gerechnet: So bleibt double
   // genau, und der Überlauf von frameIndex (nach 24 h) stört nicht.
   const double leaderUs = static_cast<double>(clock.toLeader(heardAtUs) - anchorPlayAt);
@@ -233,6 +256,7 @@ SKYAUDIO_HOT void SyncLane::render(float* out, uint32_t frames, int64_t heardAtU
     buffer_.skipTo(target);
     readFrame_ = target;
     resampler_.reset();
+    integral_ = 0.0;
     locked_.store(true, std::memory_order_relaxed);
     relocks_.fetch_add(1, std::memory_order_relaxed);
   }
@@ -245,9 +269,15 @@ SKYAUDIO_HOT void SyncLane::render(float* out, uint32_t frames, int64_t heardAtU
     locked_.store(false, std::memory_order_relaxed);  // nächster Block rastet neu ein
   }
 
-  // Grundverhältnis (andere Rate, Gangabweichung der Quarze) plus sanfte Korrektur der Restabweichung.
-  double correction = -error / (rate * kPullSeconds);
-  correction = std::max(-kMaxCorrectionPpm * 1e-6, std::min(kMaxCorrectionPpm * 1e-6, correction));
+  // Grundverhältnis (andere Rate, Gangabweichung der Quarze) plus PI-Korrektur der Restabweichung.
+  const double errorSeconds = error / rate;
+  const double limit = kMaxCorrectionPpm * 1e-6;
+  double correction = -errorSeconds / kPullSeconds - integral_ / (kPullSeconds * kIntegralSeconds);
+  if (correction > limit || correction < -limit) {
+    correction = std::max(-limit, std::min(limit, correction));  // am Anschlag nicht weiter aufsummieren (Windup)
+  } else {
+    integral_ += errorSeconds * static_cast<double>(frames) / static_cast<double>(outRate);
+  }
   const double ratio = rate / static_cast<double>(outRate) * (1.0 + clock.driftPpm() * 1e-6) * (1.0 + correction);
   resampler_.process(out, frames, ratio, [this](float& left, float& right) { pullFrame(left, right); });
 

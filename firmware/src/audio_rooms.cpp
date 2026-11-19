@@ -20,6 +20,10 @@ constexpr uint32_t kTimeIntervalMs = 250;
 constexpr uint32_t kFollowTimeoutMs = 5000;
 constexpr uint16_t kRoomPort = 7356;  // eigener Port für die Räume (Sender: 7355)
 constexpr uint16_t kQueryPort = 7355; // Suche nach Empfängern läuft über den Port der Sender
+// Ein Raumpaket, das weniger als so lange vor seiner Spielzeit verschickt würde, käme beim Folger zu spät an
+// (WLAN-Laufzeit + Puffer): lieber verwerfen, der Folger überbrückt die Lücke. So bleibt nach einem Stau kein
+// Rückstand bestehen.
+constexpr int64_t kRoomMinLeadUs = 25000;
 
 bool sameHost(const sockaddr_in& a, const sockaddr_in& b) { return a.sin_addr.s_addr == b.sin_addr.s_addr; }
 
@@ -93,9 +97,11 @@ void AudioEngine::sendRoomGroup(uint8_t command, const sockaddr_in& target) {
   size_t length = sizeof(packet);
   const uint8_t* data = reinterpret_cast<const uint8_t*>(&packet);
   if (crypto_.required()) {
-    // Mit Audio-Passwort nur geprüfte Einladungen: Sonst könnte jeder im WLAN Räume "entführen"
+    // Mit Audio-Passwort nur geprüfte Einladungen: Sonst könnte jeder im WLAN Räume "entführen". Der Name ist der
+    // verschlüsselte Inhalt (nie leer, siehe kRoomGroupClear); alles davor bleibt lesbar und wird mitgeprüft.
     packet.flags = kRoomFlagSealed;
-    if (!crypto_.sealRoom(reinterpret_cast<const uint8_t*>(&packet), sizeof(packet), nullptr, 0, sealed, length)) return;
+    const auto* raw = reinterpret_cast<const uint8_t*>(&packet);
+    if (!crypto_.sealRoom(raw, kRoomGroupClear, raw + kRoomGroupClear, sizeof(packet) - kRoomGroupClear, sealed, length)) return;
     data = sealed;
   }
   sendto(fd, data, length, MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&target), sizeof(target));
@@ -131,19 +137,27 @@ bool AudioEngine::handleRoomPacket(int socketFd, const uint8_t* packet, size_t l
 
   // --- Einladen / Verlassen ---
   if (magic == kMagicRoomGroup) {
-    if (length < sizeof(RoomGroupPacket)) return true;
-    RoomGroupPacket group;
-    std::memcpy(&group, packet, sizeof(group));
+    if (length < kRoomGroupClear) return true;
+    RoomGroupPacket group = {};
+    std::memcpy(&group, packet, kRoomGroupClear);
     if ((group.flags & kRoomFlagSealed) != 0) {
-      size_t ignored = 0;
-      if (crypto_.openRoom(packet, length, sizeof(group), group.groupId ^ kMagicRoomGroup, nullptr, ignored) ==
-          AudioCrypto::Result::Rejected) {
+      // Name entschlüsseln (und dabei alles prüfen)
+      uint8_t name[sizeof(group) - kRoomGroupClear];
+      size_t nameLength = 0;
+      if (crypto_.openRoom(packet, length, kRoomGroupClear, group.groupId ^ kMagicRoomGroup, name, nameLength) ==
+              AudioCrypto::Result::Rejected ||
+          nameLength != sizeof(name)) {
         authFailures_.fetch_add(1, std::memory_order_relaxed);
         return true;
       }
+      std::memcpy(reinterpret_cast<uint8_t*>(&group) + kRoomGroupClear, name, sizeof(name));
+    } else if (length < sizeof(group)) {
+      return true;
     } else if (crypto_.required()) {
       authFailures_.fetch_add(1, std::memory_order_relaxed);  // offene Einladung, obwohl ein Passwort gilt
       return true;
+    } else {
+      std::memcpy(&group, packet, sizeof(group));
     }
     RoomGuard guard(roomMutex_);
     if (group.command == kRoomLeave && core_.roomMode() == AudioCore::RoomMode::Leader && group.groupId == roomGroupId_) {
@@ -202,6 +216,8 @@ void AudioEngine::roomTaskEntry(void* self) { static_cast<AudioEngine*>(self)->r
 
 void AudioEngine::roomTask() {
   static uint8_t sealed[RoomTap::kRoomPacketBytes + kCryptoOverhead];
+  // Ton liegt im PSRAM; vor dem Verschlüsseln in den schnelleren internen Speicher kopieren
+  static uint8_t plain[RoomTap::kRoomPacketBytes];
   static uint8_t incoming[kMaxPacketBytes + 1];
   // Eigener Socket: Empfang mit 1 ms Zeitlimit ersetzt das Warten, dazwischen wird gesendet.
   const int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
@@ -226,7 +242,9 @@ void AudioEngine::roomTask() {
     sockaddr_in source = {};
     socklen_t sourceLength = sizeof(source);
     const int received = recvfrom(fd, incoming, sizeof(incoming) - 1, 0, reinterpret_cast<sockaddr*>(&source), &sourceLength);
-    if (received >= 4) handleRoomPacket(fd, incoming, static_cast<size_t>(received), source);
+    if (received >= 4) {
+      handleRoomPacket(fd, incoming, static_cast<size_t>(received), source);
+    }
     else vTaskDelay(1);  // Zeitlimit: Kern kurz freigeben (Task-Watchdog, WLAN)
 
     const uint32_t now = millis();
@@ -258,18 +276,26 @@ void AudioEngine::roomTask() {
       for (int sent = 0; sent < 16 && core_.roomTap().takePacket(data, length); ++sent) {
         const uint8_t* wire = data;
         size_t wireLength = length;
+        RoomAudioHeader peek;
+        std::memcpy(&peek, data, sizeof(peek));
+        if (peek.playAtUs - esp_timer_get_time() < kRoomMinLeadUs) {
+          --sent;  // zählt nicht zum Stück-Limit, kostet ja kaum Zeit
+          continue;
+        }
         if (crypto_.required()) {
           // Kopf lesbar und geprüft, Ton verschlüsselt; Kennzeichen vorher setzen (gehört zur Prüfsumme)
           RoomAudioHeader header;
           std::memcpy(&header, data, sizeof(header));
           header.flags |= kRoomFlagSealed;
-          if (!crypto_.sealRoom(reinterpret_cast<const uint8_t*>(&header), sizeof(header), data + sizeof(header),
+          std::memcpy(plain, data + sizeof(header), length - sizeof(header));
+          if (!crypto_.sealRoom(reinterpret_cast<const uint8_t*>(&header), sizeof(header), plain,
                                 length - sizeof(header), sealed, wireLength)) {
             continue;
           }
           wire = sealed;
         }
         for (const sockaddr_in& target : targets) {
+          // MSG_DONTWAIT: Ist der Funkpuffer voll, fällt dieses Paket weg (der Folger überbrückt es)
           sendto(fd, wire, wireLength, MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&target), sizeof(target));
         }
       }

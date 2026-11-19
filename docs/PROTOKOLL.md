@@ -41,6 +41,9 @@ Schlüssel = `PBKDF2-HMAC-SHA256(Passwort, "SkyAudio-Schluessel-v1", 10000 Runde
 damit dasselbe Passwort auf mehreren Empfängern gilt. Das Gerät verwirft Pakete, deren Zähler mehr als 64 hinter dem
 höchsten gesehenen liegt oder schon da war (Schutz gegen Wiedereinspielen).
 
+Auf dem ESP32-S3 rechnet AES-GCM in Software (`core/aes_gcm`), nicht in der AES-Hardware: Deren DMA-Weg blieb unter
+Last (Leiter mehrerer Räume) endlos hängen, der Task-Watchdog startete das Gerät neu. Das Paketformat ist unverändert.
+
 Grenzen: Die Kopfdaten (Abtastrate, Senderkennung, Position) sind lesbar, nur der Ton ist verborgen. Wer einen
 ganzen früheren Stream mitgeschnitten hat, kann ihn als Ganzes erneut abspielen lassen, solange niemand sonst sendet.
 Ändern, mitlesen oder eigenen Ton unterschieben geht ohne das Passwort nicht. Die Weboberfläche ist davon getrennt
@@ -120,12 +123,36 @@ den nur der Raum-Task benutzt.
 
 - **SKYG** Leiter → Folger jede Sekunde (Einladung + Herzschlag), Folger → Leiter beim Verlassen:
   `[SKYG][u8 Version][u8 Befehl 1 = beitreten, 2 = verlassen][u8 Flags][u8 frei][u32 Gruppe][u32 Verzögerung ms][32 Byte Name]`.
-  Mit Passwort nur geprüft angenommen (AES-GCM-Prüfsumme über das ganze Paket).
+  Mit Passwort sind die ersten 16 Byte lesbar (AAD), der Name ist verschlüsselt; nur geprüft angenommen.
 - **SKYT** Uhrabgleich, Folger viermal je Sekunde: `[SKYT][u8 Version][u8 0 = Frage, 1 = Antwort][u16][u32 Gruppe][i32 Abweichung µs][i64 t1][i64 t2]`.
   offset = t2 − (t1 + t3)/2; der Folger nimmt die Messung mit der kürzesten Laufzeit und eine Ausgleichsgerade
-  über die letzte Minute (Gangabweichung der Quarze).
+  über die letzte Minute (Gangabweichung der Quarze). Der Leiter antwortet mit `t2` = seine Uhr beim Empfang.
 - **SKYM** Ton des Leiters: `[SKYM][u8 Version][u8 Format][u8 Kanäle][u8 Flags][u32 Rate][u32 Gruppe][u32 Frame][i64 Spielzeit µs]` +
-  120 Frames S24 (verschlüsselt, wenn Flags & 1: danach Nonce 12 + Chiffrat + Prüfsumme 16, Kopf ist AAD).
-  Frame `Frame` erklingt in allen Räumen zur Leiterzeit `Spielzeit` (= Mischzeitpunkt + Gruppenverzögerung).
+  200 Frames S24 (4,2 ms, 240 Pakete/s; verschlüsselt, wenn Flags & 1: danach Nonce 12 + Chiffrat + Prüfsumme 16,
+  Kopf ist AAD). Frame `Frame` erklingt in allen Räumen zur Leiterzeit `Spielzeit` (= Mischzeitpunkt +
+  Gruppenverzögerung). Pakete, die weniger als 25 ms vor ihrer Spielzeit verschickt würden, verwirft der Leiter.
 
-Gemessen im Host-Test (Folgeuhr +80 ppm, WLAN 2–25 ms Laufzeit, 3 % Verlust): nach 30 s ±0,3 ms, nach 60 s ±0,03 ms.
+### Verschlüsselung der Räume
+
+ChaCha20-Poly1305 nach RFC 8439 (`core/chachapoly`, reine Software), mit eigenem Schlüssel:
+`PBKDF2-HMAC-SHA256(Passwort, "SkyAudio-Raum-v1", 10000 Runden, 32 Byte)`. Nonce = 8 Byte Zufall je Start +
+uint32-Zähler, Wiedereinspielschutz wie bei `SKYE`. Geprüft gegen den RFC-Testvektor (Host-Test) und gegen OpenSSL
+(`tools/room_follower` entschlüsselt mit `EVP_chacha20_poly1305`).
+
+### Folger-Regelung
+
+Der Folger schätzt die echte Frame-Rate des Leiters aus `Frame` gegen `Spielzeit` (über ~30 s) und regelt den Rest
+mit einem PI-Regler über den Resampler (±3000 ppm). Nötig, weil der I2S-Takt des ESP gemessen 1300–2250 ppm unter
+48 kHz liegt. Ab 20 ms Abweichung rastet er hart neu ein.
+
+### Messungen
+
+- Host-Test (Folgeuhr +80 ppm, Leiter-DAC −2246 ppm, WLAN 2–25 ms, 3 % Verlust): Versatz < 0,3 ms.
+- Echt (ESP-Leiter → PC-Folger `tools/room_follower`, 3 min): Abweichung nach 45 s Median 0,14 ms, 95 % < 0,6 ms;
+  Reserve bis zur Spielzeit Median 143 ms bei 150 ms Verzögerung; kein Paket abgewiesen oder verworfen.
+  Anlaufphase (erste ~40 s) noch bis 12 ms, bis Gang und Rate geschätzt sind.
+
+### Aufteilung auf dem ESP32-S3
+
+Kern 0: WLAN, lwIP, Webserver, Netzwerk-Task (Sender entschlüsseln). Kern 1: Ton-Task (Prio 20) und Raum-Task
+(Prio 19, verschlüsseln und senden). Der Raum-Task lag zuerst auf Kern 0, dort fiel der Leerlauf auf 0 (Watchdog).

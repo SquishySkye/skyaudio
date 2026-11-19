@@ -89,7 +89,12 @@ void AudioEngine::startNetwork() {
   // WLAN läuft auf Kern 0, also empfangen wir dort auch.
   xTaskCreatePinnedToCore(networkTaskEntry, "sky-net", 4096, this, kNetworkPriority, nullptr, 0);
   // Mehrere Räume: weiterreichen, einladen, Uhrabgleich. Etwas unter dem Netzwerk-Task, über dem Webserver.
-  if (core_.roomsAvailable()) xTaskCreatePinnedToCore(roomTaskEntry, "sky-room", 6144, this, kNetworkPriority - 1, nullptr, 0);
+  // Räume auf Kern 1: Kern 0 trägt schon WLAN, lwIP, Webserver und das Entschlüsseln der Sender (gemessen ~85 %);
+  // mit dem Raum-Task dazu fiel dort der Leerlauf auf 0 (Task-Watchdog). Auf Kern 1 läuft er unter dem Ton-Task
+  // (niedrigere Priorität), nutzt also nur dessen freie Zeit (~60 %) und kann die Wiedergabe nicht ausbremsen.
+  // Priorität wie der Netzwerk-Task: sendto wartet auf die lwIP-Sperre, deren Halter (lwIP-Task, Prio 18, Kern 0)
+  // erbt dann diese Priorität und wird nicht mehr vom Netzwerk-Task verdrängt (vorher Staus bis 400 ms).
+  if (core_.roomsAvailable()) xTaskCreatePinnedToCore(roomTaskEntry, "sky-room", 6144, this, kNetworkPriority, nullptr, 1);
 }
 
 void AudioEngine::setDiscoveryReply(const String& json) {

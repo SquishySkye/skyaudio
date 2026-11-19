@@ -69,6 +69,9 @@ constexpr size_t kCryptoOverhead = kNonceBytes + kTagBytes;
 constexpr char kKeySalt[] = "SkyAudio-Schluessel-v1";
 constexpr uint32_t kKeyIterations = 10000;
 constexpr size_t kKeyBytes = 32;
+// Eigener Schlüssel für die Raumpakete (ChaCha20-Poly1305, siehe chachapoly.h): gleiches Passwort, anderer Salt.
+// So teilen sich AES-GCM und ChaCha20 nie einen Schlüssel.
+constexpr char kRoomKeySalt[] = "SkyAudio-Raum-v1";
 
 // Größtes Paket, das ohne IP-Fragmentierung durchs WLAN passt (MTU 1500 - IP 20 - UDP 8).
 // Fragmente wären teuer: Geht eines verloren, ist das ganze Paket weg.

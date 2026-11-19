@@ -2,6 +2,8 @@
 
 #include <esp_random.h>
 
+#include "core/chachapoly.h"
+
 #include <mbedtls/md.h>
 #include <mbedtls/pkcs5.h>
 #include <mbedtls/platform_util.h>
@@ -13,15 +15,19 @@ namespace skyaudio {
 
 AudioCrypto::AudioCrypto() {
   mutex_ = xSemaphoreCreateMutex();
-  mbedtls_gcm_init(&gcm_);
 }
 
-AudioCrypto::~AudioCrypto() { mbedtls_gcm_free(&gcm_); }
+AudioCrypto::~AudioCrypto() { gcm_.clear(); }
 
 void AudioCrypto::setPassphrase(const String& passphrase) {
   uint8_t key[kKeyBytes] = {};
+  uint8_t roomKey[kKeyBytes] = {};
   const bool wanted = !passphrase.isEmpty();
   if (wanted) {
+    // Raum-Schlüssel mit eigenem Salt (siehe kRoomKeySalt)
+    mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, reinterpret_cast<const unsigned char*>(passphrase.c_str()),
+                                  passphrase.length(), reinterpret_cast<const unsigned char*>(kRoomKeySalt),
+                                  sizeof(kRoomKeySalt) - 1, kKeyIterations, kKeyBytes, roomKey);
     // Ableitung außerhalb der Sperre: Sie dauert, und der Netzwerk-Task soll so lange nicht warten.
     const int result = mbedtls_pkcs5_pbkdf2_hmac_ext(
         MBEDTLS_MD_SHA256, reinterpret_cast<const unsigned char*>(passphrase.c_str()), passphrase.length(),
@@ -33,12 +39,14 @@ void AudioCrypto::setPassphrase(const String& passphrase) {
   }
 
   xSemaphoreTake(mutex_, portMAX_DELAY);
-  mbedtls_gcm_free(&gcm_);
-  mbedtls_gcm_init(&gcm_);
-  enabled_ = wanted && mbedtls_gcm_setkey(&gcm_, MBEDTLS_CIPHER_ID_AES, key, kKeyBytes * 8) == 0;
+  if (wanted) gcm_.setKey(key);
+  else gcm_.clear();
+  enabled_ = wanted;
   for (ReplayWindow& window : windows_) window.valid = false;
+  std::memcpy(roomKey_, roomKey, sizeof(roomKey_));
   xSemaphoreGive(mutex_);
   mbedtls_platform_zeroize(key, sizeof(key));  // Schlüssel nicht im Stack liegen lassen
+  mbedtls_platform_zeroize(roomKey, sizeof(roomKey));
 }
 
 bool AudioCrypto::acceptCounter(uint32_t senderId, uint64_t session, uint32_t counter) {
@@ -84,6 +92,9 @@ bool AudioCrypto::acceptCounter(uint32_t senderId, uint64_t session, uint32_t co
 
 bool AudioCrypto::sealRoom(const uint8_t* header, size_t headerLength, const uint8_t* payload, size_t payloadLength,
                            uint8_t* out, size_t& outLength) {
+  // Nonce unter der Sperre vergeben, rechnen danach ohne: ChaCha20 ist reine Software, braucht keine Hardware-Sperre
+  uint8_t nonce[kNonceBytes];
+  uint8_t key[kKeyBytes];
   xSemaphoreTake(mutex_, portMAX_DELAY);
   if (!enabled_) {
     xSemaphoreGive(mutex_);
@@ -93,17 +104,19 @@ bool AudioCrypto::sealRoom(const uint8_t* header, size_t headerLength, const uin
     esp_fill_random(&roomSession_, sizeof(roomSession_));
     roomCounter_ = 0;
   }
-  std::memcpy(out, header, headerLength);
-  uint8_t* nonce = out + headerLength;
   std::memcpy(nonce, &roomSession_, sizeof(roomSession_));
   std::memcpy(nonce + sizeof(roomSession_), &roomCounter_, sizeof(roomCounter_));
   ++roomCounter_;
-  uint8_t* cipher = nonce + kNonceBytes;
-  const bool ok = mbedtls_gcm_crypt_and_tag(&gcm_, MBEDTLS_GCM_ENCRYPT, payloadLength, nonce, kNonceBytes, out, headerLength,
-                                            payload, cipher, kTagBytes, cipher + payloadLength) == 0;
+  std::memcpy(key, roomKey_, sizeof(key));
   xSemaphoreGive(mutex_);
+
+  std::memcpy(out, header, headerLength);
+  std::memcpy(out + headerLength, nonce, kNonceBytes);
+  uint8_t* cipher = out + headerLength + kNonceBytes;
+  chachaPolySeal(key, nonce, out, headerLength, payload, payloadLength, cipher, cipher + payloadLength);
+  mbedtls_platform_zeroize(key, sizeof(key));
   outLength = headerLength + kNonceBytes + payloadLength + kTagBytes;
-  return ok;
+  return true;
 }
 
 AudioCrypto::Result AudioCrypto::openRoom(const uint8_t* packet, size_t length, size_t headerLength, uint32_t streamKey,
@@ -112,19 +125,22 @@ AudioCrypto::Result AudioCrypto::openRoom(const uint8_t* packet, size_t length, 
   payloadLength = length - headerLength - kCryptoOverhead;
   const uint8_t* nonce = packet + headerLength;
   const uint8_t* cipher = nonce + kNonceBytes;
+  uint8_t key[kKeyBytes];
   xSemaphoreTake(mutex_, portMAX_DELAY);
-  const bool authentic = enabled_ && mbedtls_gcm_auth_decrypt(&gcm_, payloadLength, nonce, kNonceBytes, packet, headerLength,
-                                                              cipher + payloadLength, kTagBytes, cipher, payloadOut) == 0;
-  bool fresh = false;
-  if (authentic) {
-    uint64_t session;
-    uint32_t counter;
-    std::memcpy(&session, nonce, sizeof(session));
-    std::memcpy(&counter, nonce + sizeof(session), sizeof(counter));
-    fresh = acceptCounter(streamKey, session, counter);
-  }
+  const bool enabled = enabled_;
+  std::memcpy(key, roomKey_, sizeof(key));
   xSemaphoreGive(mutex_);
+  const bool authentic = enabled && chachaPolyOpen(key, nonce, packet, headerLength, cipher, payloadLength,
+                                                   cipher + payloadLength, payloadOut);
+  mbedtls_platform_zeroize(key, sizeof(key));
   if (!authentic) return Result::Rejected;
+  uint64_t session;
+  uint32_t counter;
+  std::memcpy(&session, nonce, sizeof(session));
+  std::memcpy(&counter, nonce + sizeof(session), sizeof(counter));
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  const bool fresh = acceptCounter(streamKey, session, counter);
+  xSemaphoreGive(mutex_);
   return fresh ? Result::Ok : Result::Duplicate;
 }
 
@@ -138,8 +154,7 @@ AudioCrypto::Result AudioCrypto::open(const uint8_t* packet, size_t length, uint
 
   xSemaphoreTake(mutex_, portMAX_DELAY);
   const bool authentic = enabled_ &&
-            mbedtls_gcm_auth_decrypt(&gcm_, cipherLength, nonce, kNonceBytes, packet, kHeader, tag, kTagBytes, cipher,
-                                     out + kHeader) == 0;
+            gcm_.open(nonce, packet, kHeader, cipher, cipherLength, tag, out + kHeader);
   bool fresh = false;
   if (authentic) {
     // Erst nach bestandener Prüfung: Sonst könnte ein gefälschtes Paket das Fenster verschieben.
