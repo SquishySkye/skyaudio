@@ -118,6 +118,15 @@ class AudioCore {
   static constexpr int kMaxIdentities = 8;
   // Ab diesem Spitzenpegel (−60 dBFS) "spielt" ein Gerät hörbar. Stille schicken z. B. Linux-Senken weiter.
   static constexpr float kAudibleLevel = 0.001f;
+ public:
+  // Fürs Energiesparen: Lief in den letzten ms Millisekunden hörbarer Ton (über kAudibleLevel)? Ein Sender, der
+  // nur Stille schickt (Handy schneidet nach dem Musikhören weiter mit), soll den ESP nicht die Nacht wach halten.
+  bool audibleWithin(uint32_t nowMs, uint32_t ms) const {
+    const uint32_t last = lastAudibleMs_.load(std::memory_order_relaxed);
+    return last != 0 && nowMs - last < ms;
+  }
+ private:
+  std::atomic<uint32_t> lastAudibleMs_{0};
   // So lange muss ein Gerät hörbar spielen, bevor es als "neu" anderen den Vorrang nimmt (kein Klick-Geräusch
   // einer App soll die Musik verdrängen), und so lange still sein, bevor es ihn wieder abgibt (Liedwechsel).
   static constexpr uint32_t kTakeoverMs = 300;

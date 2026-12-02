@@ -266,8 +266,16 @@ void loop() {
   }
   // "Dabei" ist, wer am Hotspot hängt oder die Weboberfläche bedient. Nur im Heim-WLAN zu sein reicht nicht mehr,
   // sonst schläft der ESP zu Hause nie (über Nacht leer).
-  power.loop(audio.core().stats().state != StreamState::Idle, wifi.hasHotspotClients() || web.uiActive(), ecoIdle,
-             sleepNoLinkMin, wifi);
+  // Ton zählt fürs Schlafen nur, wenn er hörbar ist: nach dem Wecken muss er gleich hörbar sein, sonst darf ein
+  // Strom aus reiner Stille (Handy schneidet weiter mit) höchstens sleepNoLinkMin Minuten wach halten.
+  const bool streamRunning = audio.core().stats().state != StreamState::Idle;
+  const uint32_t nowMs = millis();
+  const uint32_t audibleWindowMs = power.wokeByTimer() ? nowMs + 1 : static_cast<uint32_t>(std::max(sleepNoLinkMin, 1)) * 60000u;
+  const bool audible = streamRunning && audio.core().audibleWithin(nowMs, audibleWindowMs);
+  const bool hotspot = wifi.hasHotspotClients();
+  const bool ui = web.uiActive();
+  const char* reason = audible ? "Ton" : (hotspot ? "Hotspot-Gerät" : (ui ? "Weboberfläche" : nullptr));
+  power.loop(audible, hotspot || ui, ecoIdle, sleepNoLinkMin, wifi, reason);
 
   if (web.restartDue()) ESP.restart();
   delay(10);

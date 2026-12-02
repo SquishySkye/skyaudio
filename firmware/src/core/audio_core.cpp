@@ -496,6 +496,9 @@ SKYAUDIO_HOT void AudioCore::render(float* out, uint32_t frames, uint32_t nowMs,
     float gain = mix_[i].gain;
     const float target = targets[i];
     if (lane.state() == StreamState::Idle && gain <= 0.f && target <= 0.f) continue;
+    if (lane.state() == StreamState::Playing && lane.level() > kAudibleLevel) {
+      lastAudibleMs_.store(nowMs | 1, std::memory_order_relaxed);  // | 1: 0 heißt "noch nie"
+    }
     if (lane.state() != StreamState::Idle && focus < 0) focus = i;
     for (uint32_t n = 0; n < frames; ++n) {
       if (gain < target) {

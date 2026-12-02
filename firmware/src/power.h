@@ -6,9 +6,9 @@
 // 2. Tiefschlaf: sleepNoLinkMin Minuten lang niemand dabei, also kein Ton, niemand am Hotspot und keine offene
 //    Weboberfläche. Gilt auch im Heimnetz: Bloß im WLAN zu hängen hielt den ESP früher die ganze Nacht wach
 //    (rund 100 mA). Regelmäßige Statusabfragen von PC und Handy zählen bewusst nicht, sonst schliefe er nie.
-//    Im Tiefschlaf alle 30 s kurz wach: schnell beim letzten Router anmelden (Kanal und Adresse im RTC-Speicher),
-//    ein paar Sekunden lauschen, ob jemand senden will, sonst weiterschlafen. Sender finden ihn so in höchstens
-//    etwa 40 s. Sofort wach mit der BOOT-Taste.
+//    Im Tiefschlaf regelmäßig kurz wach: schnell beim letzten Router anmelden (Kanal und Adresse im RTC-Speicher),
+//    3 s lauschen, ob jemand senden will, sonst weiterschlafen. Abstand erst 30 s, nach 30 min Ruhe 1 min, nach
+//    1,5 h 2 min. Sofort wach mit der BOOT-Taste. Ein Sender, der nur Stille schickt, hält ihn nicht wach.
 //
 // Ganz aus und trotzdem jederzeit per Netz weckbar geht nicht: Im Tiefschlaf ist auch der Funk aus, und den
 // Leichtschlaf mit gehaltener WLAN-Verbindung bietet das vorgebaute Arduino-Framework nicht an.
@@ -23,9 +23,12 @@ class PowerManager {
  public:
   void begin();
   // Hauptschleife. streaming = ein Sender schickt Ton; engaged = jemand ist sonst dabei (Hotspot, Weboberfläche).
-  void loop(bool streaming, bool engaged, bool ecoAllowed, int sleepNoLinkMin, class WifiManager& wifi);
+  // reason: kurz, was gerade wach hält (fürs Schlafprotokoll), nullptr = nichts
+  void loop(bool streaming, bool engaged, bool ecoAllowed, int sleepNoLinkMin, class WifiManager& wifi,
+            const char* reason = nullptr);
   void statusJson(JsonObject root) const;
   bool eco() const { return eco_; }
+  bool wokeByTimer() const { return wokeByTimer_; }
 
  private:
   void enterEco(class WifiManager& wifi);
