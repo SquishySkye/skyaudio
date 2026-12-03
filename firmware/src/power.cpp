@@ -2,6 +2,7 @@
 
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
+#include <Preferences.h>
 
 #include <cstring>
 
@@ -34,6 +35,28 @@ RTC_DATA_ATTR uint32_t rtcAwakeMs = 0;       // Summe der Wachzeit dieser Weckvo
 RTC_DATA_ATTR uint32_t rtcSleptS = 0;        // Summe der geplanten Schlafzeit
 RTC_DATA_ATTR uint32_t rtcKeptAwake = 0;     // so oft hielt jemand den ESP nach dem Wecken wach
 RTC_DATA_ATTR char rtcLastReason[24] = "";   // was ihn zuletzt wach gehalten hat
+
+// Der RTC-Speicher geht mit leerem Akku verloren. Darum wird das Protokoll gelegentlich in den Flash (NVS)
+// geschrieben (jeder 10. Schlaf, ~alle 5–20 min) und nach dem nächsten Einschalten als "previousLog" gezeigt:
+// So lässt sich nachlesen, wie lange er durchhielt und was ihn wach hielt. Wenige Dutzend Schreibvorgänge am Tag
+// schaden dem Flash nicht.
+struct StoredLog {
+  uint32_t wakes, awakeS, sleptS, keptAwake, quietCycles;
+  char lastReason[24];
+};
+
+void saveLog() {
+  StoredLog log = {rtcWakes, rtcAwakeMs / 1000, rtcSleptS, rtcKeptAwake, rtcQuietCycles, {}};
+  memcpy(log.lastReason, rtcLastReason, sizeof(log.lastReason));
+  Preferences preferences;
+  if (preferences.begin("sleeplog", false)) {
+    preferences.putBytes("cur", &log, sizeof(log));
+    preferences.end();
+  }
+}
+
+StoredLog previousLog = {};
+bool havePreviousLog = false;
 constexpr gpio_num_t kWakeButton = GPIO_NUM_0;   // BOOT-Taste, gedrückt = LOW
 constexpr uint32_t kEcoCpuMhz = 80;              // reicht für WLAN, Webserver und den ruhenden Audio-Task
 constexpr uint32_t kFullCpuMhz = 240;
@@ -44,7 +67,12 @@ void PowerManager::begin() {
   if (wokeByTimer_) {
     ++rtcWakes;
   } else if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED) {
-    // Echter Neustart (Strom an, Update): Protokoll beginnt von vorn
+    // Echter Neustart (Strom an, Update): das zuletzt gespeicherte Protokoll aufheben, dann von vorn beginnen
+    Preferences preferences;
+    if (preferences.begin("sleeplog", true)) {
+      havePreviousLog = preferences.getBytes("cur", &previousLog, sizeof(previousLog)) == sizeof(previousLog);
+      preferences.end();
+    }
     rtcQuietCycles = rtcWakes = rtcAwakeMs = rtcSleptS = rtcKeptAwake = 0;
     rtcLastReason[0] = 0;
   }
@@ -81,9 +109,10 @@ void PowerManager::loop(bool streaming, bool engaged, bool ecoAllowed, int sleep
       ++rtcKeptAwake;  // geweckt und jemand war da
       rtcAwakeMs += now;
     }
-    if (reason != nullptr) {
+    if (reason != nullptr && strncmp(rtcLastReason, reason, sizeof(rtcLastReason)) != 0) {
       strncpy(rtcLastReason, reason, sizeof(rtcLastReason) - 1);
       rtcLastReason[sizeof(rtcLastReason) - 1] = 0;
+      if (wokeByTimer_) saveLog();  // nach dem Wecken wach gehalten: das ist der interessante Fall
     }
     rtcQuietCycles = 0;
     noLinkSinceMs_ = 0;
@@ -109,6 +138,7 @@ void PowerManager::loop(bool streaming, bool engaged, bool ecoAllowed, int sleep
   if (wokeByTimer_) rtcAwakeMs += now;  // Wachzeit dieses Fensters (millis zählt ab dem Aufwachen)
   ++rtcQuietCycles;
   rtcSleptS += static_cast<uint32_t>(intervalUs / 1000000);
+  if (rtcQuietCycles % 10 == 1) saveLog();
   esp_sleep_enable_timer_wakeup(intervalUs);
   // Taste hält den Pin im Schlaf nur mit Pull-up im RTC-Bereich sicher auf HIGH.
   rtc_gpio_pullup_en(kWakeButton);
@@ -130,6 +160,16 @@ void PowerManager::statusJson(JsonObject root) const {
   log["lastReason"] = rtcLastReason;
   log["quietCycles"] = rtcQuietCycles;
   log["nextIntervalS"] = static_cast<uint32_t>(sleepIntervalUs(rtcQuietCycles) / 1000000);
+  if (havePreviousLog) {
+    // Stand vor dem letzten Einschalten (z. B. bis der Akku leer war)
+    JsonObject previous = root["previousLog"].to<JsonObject>();
+    previous["wakes"] = previousLog.wakes;
+    previous["awakeS"] = previousLog.awakeS;
+    previous["sleptS"] = previousLog.sleptS;
+    previous["keptAwake"] = previousLog.keptAwake;
+    previous["quietCycles"] = previousLog.quietCycles;
+    previous["lastReason"] = previousLog.lastReason;
+  }
 }
 
 }  // namespace skyaudio

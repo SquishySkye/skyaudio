@@ -31,7 +31,13 @@ struct LastLink {
   uint8_t bssid[6];
   int32_t channel;
   bool valid;
+  // Zuletzt per DHCP bekommene Adresse: Nach dem Tiefschlaf wird sie direkt wiederverwendet. DHCP kostete bei
+  // jedem Wecken 1–3 s Funk bei voller Leistung (jede Wachphase dauerte so ~7 s). Alle kDhcpEveryWakes Weckvorgänge
+  // wird trotzdem DHCP gemacht, damit der Router die Adresse nicht als frei betrachtet.
+  uint32_t ip, gateway, netmask, dns;
+  uint32_t wakesSinceDhcp;
 };
+constexpr uint32_t kDhcpEveryWakes = 30;
 RTC_DATA_ATTR LastLink lastLink = {};
 constexpr uint32_t kFastConnectTimeoutMs = 4000;
 
@@ -233,6 +239,10 @@ void WifiManager::onConnected() {
   const uint8_t* bssid = WiFi.BSSID();
   if (bssid != nullptr) memcpy(lastLink.bssid, bssid, 6);
   lastLink.valid = bssid != nullptr;
+  lastLink.ip = static_cast<uint32_t>(WiFi.localIP());
+  lastLink.gateway = static_cast<uint32_t>(WiFi.gatewayIP());
+  lastLink.netmask = static_cast<uint32_t>(WiFi.subnetMask());
+  lastLink.dns = static_cast<uint32_t>(WiFi.dnsIP());
   WiFi.setAutoReconnect(true);
 
   // Aus dem Hotspot heraus verbunden: Hotspot erst später schließen, damit der Browser am
@@ -353,6 +363,16 @@ void WifiManager::loop() {
           }
         }
         fastAttempt_ = true;
+        if (lastLink.ip != 0 && lastLink.wakesSinceDhcp < kDhcpEveryWakes) {
+          // Feste Adresse wie zuletzt: spart die DHCP-Runde (siehe LastLink)
+          WiFi.config(IPAddress(lastLink.ip), IPAddress(lastLink.gateway), IPAddress(lastLink.netmask),
+                      IPAddress(lastLink.dns));
+          ++lastLink.wakesSinceDhcp;
+        } else {
+          WiFi.config(IPAddress(static_cast<uint32_t>(0)), IPAddress(static_cast<uint32_t>(0)),
+                      IPAddress(static_cast<uint32_t>(0)));  // wieder DHCP
+          lastLink.wakesSinceDhcp = 0;
+        }
         connectTo(network, lastLink.channel, lastLink.bssid);
         state_ = State::Connecting;
         mode_ = Mode::Connecting;
@@ -380,6 +400,9 @@ void WifiManager::loop() {
         // Router hat Kanal gewechselt o. Ä.: doch normal suchen
         fastAttempt_ = false;
         lastLink.valid = false;
+        lastLink.ip = 0;
+        WiFi.config(IPAddress(static_cast<uint32_t>(0)), IPAddress(static_cast<uint32_t>(0)),
+                    IPAddress(static_cast<uint32_t>(0)));  // feste Adresse aufgeben, normal per DHCP
         startScan();
         state_ = State::Scanning;
         stateSinceMs_ = millis();
@@ -393,7 +416,7 @@ void WifiManager::loop() {
 
     case State::Connected:
       if (hotspotRunning_) dns_.processNextRequest();
-      if (apWithSta) {
+      if (apWithSta && sideHotspotAllowed_) {
         // Hotspot soll offen bleiben: eine laufende Nachlaufzeit (aus dem Hotspot heraus verbunden) aufheben,
         // sonst den Hotspot neben der Verbindung starten.
         hotspotOffAtMs_ = 0;

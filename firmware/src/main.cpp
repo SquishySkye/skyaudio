@@ -276,6 +276,7 @@ void loop() {
   const bool ui = web.uiActive();
   const char* reason = audible ? "Ton" : (hotspot ? "Hotspot-Gerät" : (ui ? "Weboberfläche" : nullptr));
   power.loop(audible, hotspot || ui, ecoIdle, sleepNoLinkMin, wifi, reason);
+  wifi.setSideHotspotAllowed(!power.wokeByTimer());
 
   if (web.restartDue()) ESP.restart();
   delay(10);

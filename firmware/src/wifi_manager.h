@@ -52,6 +52,9 @@ class WifiManager {
   // Gibt es überhaupt eine Verbindung? Im Heimnetz verbunden oder mindestens ein Gerät am Hotspot.
   bool hasLink();
   bool hasHotspotClients();      // jemand hängt am eigenen Hotspot (Handy unterwegs)
+  // Während der kurzen Wachfenster im Tiefschlaf-Rhythmus kein Neben-Hotspot: Er kostet Zeit und Strom, und in
+  // 3 s meldet sich dort ohnehin niemand an. Wer zu Hause sendet, weckt ihn über das Heim-WLAN.
+  void setSideHotspotAllowed(bool allowed) { sideHotspotAllowed_ = allowed; }
   // Ruhemodus: Funk schläft zwischen den Beacons (Modem-Sleep). Der ESP bleibt im WLAN und wacht bei jedem
   // Paket auf, verzögert es aber um bis zu ~100 ms. Während Ton läuft, muss das aus sein (siehe Aussetzer).
   void setEcoRadio(bool eco);
@@ -83,6 +86,7 @@ class WifiManager {
   void connectNext();
   // channel/bssid: schnelle Anmeldung ohne Suchlauf (nach dem Aufwachen aus dem Tiefschlaf), 0/nullptr = normal
   void connectTo(const SavedNetwork& network, int32_t channel = 0, const uint8_t* bssid = nullptr);
+  bool sideHotspotAllowed_ = true;
   bool fastAttempt_ = false;     // gerade läuft die schnelle Anmeldung; scheitert sie, folgt der normale Suchlauf
   void startHotspot();
   // Hotspot neben der bestehenden WLAN-Verbindung öffnen, ohne sie zu trennen (Einstellung apWithSta).
