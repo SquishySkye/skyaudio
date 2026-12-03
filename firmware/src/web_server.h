@@ -21,10 +21,14 @@ class WebServer {
   // Aus der Hauptschleife: schickt die Pegel ~30-mal pro Sekunde an offene Weboberflächen (WebSocket /api/levels).
   void loop();
 
-  // Jemand bedient gerade die Weboberfläche (Seite offen mit Pegelanzeige, oder in den letzten 2 min Seite geladen
-  // bzw. etwas eingestellt). Hält den ESP wach. Reine Statusabfragen von Apps zählen nicht.
+  // Jemand bedient gerade die Weboberfläche: in den letzten 2 min Seite geladen bzw. etwas eingestellt, oder Seite
+  // mit Pegelanzeige offen und in den letzten 10 min bedient. Hält den ESP wach. Reine Statusabfragen von Apps
+  // zählen nicht. Eine offene, aber unbenutzte Seite (Tab vergessen, Bildschirm nur dunkel) hielt den ESP früher
+  // die ganze Nacht wach: 800-mAh-Akku leer.
   bool uiActive() const {
-    return uiListening_ || (lastUiMs_ != 0 && millis() - lastUiMs_ < 120000);
+    if (lastUiMs_ == 0) return false;
+    const uint32_t sinceUse = millis() - lastUiMs_;
+    return sinceUse < 120000 || (uiListening_ && sinceUse < 600000);
   }
 
  private:
