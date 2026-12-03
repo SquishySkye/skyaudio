@@ -82,6 +82,10 @@ namespace SkyAudio
         private const long LinkLossMs = 4000;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private long _lastAudioMs;     // Interlocked: Sende- und Rückmelde-Thread
+        // Beginn des laufenden Tonstücks (nach mehr als AudioGapMs ohne Ton). War das Gerät da schon still, schläft
+        // es (Akku-Tiefschlaf): kein Verbindungsverlust, nicht pausieren, sonst schläft es nach dem Aufwachen wieder.
+        private long _audioRunStartMs;
+        private const long AudioGapMs = 1000;
         private long _lastFeedbackMs;  // 0 = vom aktuellen Ziel noch keine Rückmeldung
         /// <summary>Gerät antwortet seit 4 s nicht mehr, obwohl Ton gesendet wird. Nicht im UI-Thread.</summary>
         public event Action LinkLost;
@@ -186,7 +190,8 @@ namespace SkyAudio
             {
                 // Mindestens alle 200 ms (Zeitlimit von Receive). Nur wenn nach der letzten Rückmeldung noch Ton rausging.
                 long feedbackAt = Interlocked.Read(ref _lastFeedbackMs);
-                if (!linkDown && feedbackAt > 0 && Interlocked.Read(ref _lastAudioMs) > feedbackAt &&
+                bool answeredAtStart = Interlocked.Read(ref _audioRunStartMs) - feedbackAt < LinkLossMs;
+                if (!linkDown && feedbackAt > 0 && answeredAtStart && Interlocked.Read(ref _lastAudioMs) > feedbackAt &&
                     _clock.ElapsedMilliseconds - feedbackAt > LinkLossMs)
                 {
                     linkDown = true;
@@ -449,7 +454,12 @@ namespace SkyAudio
             {
                 _udp.Send(data, length, target);
                 PacketsSent++;
-                if (packet[5] == TypeAudio) Interlocked.Exchange(ref _lastAudioMs, _clock.ElapsedMilliseconds);
+                if (packet[5] == TypeAudio)
+                {
+                    long sentAt = _clock.ElapsedMilliseconds;
+                    if (sentAt - Interlocked.Read(ref _lastAudioMs) > AudioGapMs) Interlocked.Exchange(ref _audioRunStartMs, sentAt);
+                    Interlocked.Exchange(ref _lastAudioMs, sentAt);
+                }
                 Remember(packet, data, length);
             }
             catch (SocketException)

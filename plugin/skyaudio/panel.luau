@@ -211,6 +211,9 @@ render = function()
   local subtitle
   if not enabled then
     subtitle = "Senden ist aus"
+  elseif snapshot.asleep == true then
+    -- Akku-Tiefschlaf: Ton geht trotzdem hin und weckt das Gerät beim nächsten Aufwachen
+    subtitle = "Gerät schläft (Akku) – Ton weckt es in höchstens " .. tostring(snapshot.sleepIntervalS or "?") .. " s"
   elseif not reachable then
     subtitle = "Gerät nicht erreichbar"
   else

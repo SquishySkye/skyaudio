@@ -42,6 +42,9 @@ class PacketPump(
     private var lastHelloMs = 0L
     private var lastPauseMs = 0L
     @Volatile private var lastAudioMs = 0L
+    // Beginn des laufenden Tonstücks (nach mehr als AUDIO_GAP_MS ohne Ton). War das Gerät da schon still, schläft
+    // es (Akku-Tiefschlaf): kein Verbindungsverlust, nicht pausieren, sonst schläft es nach dem Aufwachen gleich wieder.
+    @Volatile private var audioRunStartMs = 0L
     @Volatile private var lastFeedbackMs = 0L   // 0 = vom Gerät noch keine Rückmeldung (ältere Firmware: nie)
 
     private var frameIndex = 0
@@ -107,7 +110,8 @@ class PacketPump(
         while (!stopRequested && !socket.isClosed) {
             // Ausgelöst nur, wenn nach der letzten Rückmeldung noch Ton rausging: Stille sendet die Pumpe gar nicht.
             val feedbackAt = lastFeedbackMs
-            if (!linkDown && feedbackAt > 0 && lastAudioMs > feedbackAt &&
+            val answeredAtStart = audioRunStartMs - feedbackAt < LINK_LOSS_MS  // sonst schläft das Gerät nur
+            if (!linkDown && feedbackAt > 0 && answeredAtStart && lastAudioMs > feedbackAt &&
                 System.currentTimeMillis() - feedbackAt > LINK_LOSS_MS) {
                 linkDown = true
                 runCatching { onLinkLost?.invoke() }
@@ -165,7 +169,9 @@ class PacketPump(
             packetsSent++
             // Nur Audiopakete (Typ 0) zählen und für Nachforderungen aufheben; Hello und Stop nicht
             if (length > Protocol.HEADER_BYTES && data[5].toInt() == 0) {
-                lastAudioMs = System.currentTimeMillis()
+                val sentAt = System.currentTimeMillis()
+                if (sentAt - lastAudioMs > AUDIO_GAP_MS) audioRunStartMs = sentAt
+                lastAudioMs = sentAt
                 synchronized(history) {
                     val slot = history[historyNext]
                     historyNext = (historyNext + 1) % HISTORY_PACKETS
@@ -211,5 +217,6 @@ class PacketPump(
         const val SILENCE_BEFORE_PAUSE_SECONDS = 3
         const val MAX_LAG_NANOS = 100_000_000L
         const val LINK_LOSS_MS = 4000L  // 4 verpasste SKYF: einzelne Verluste bei schwachem Funk lösen nichts aus
+        const val AUDIO_GAP_MS = 1000L  // so lange ohne Ton = neues Tonstück (Pause, Wiedergabe angehalten)
     }
 }

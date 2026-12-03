@@ -23,6 +23,9 @@ local function render()
   local lines = { device.name or "SkyAudio" }
   if snapshot.enabled ~= true then
     table.insert(lines, "Senden ist aus")
+  elseif snapshot.asleep == true then
+    -- Akku-Tiefschlaf: Ton geht trotzdem hin; beim nächsten Aufwachen hört das Gerät ihn und bleibt wach
+    table.insert(lines, "Gerät schläft (Akku) – Ton weckt es in höchstens " .. tostring(snapshot.sleepIntervalS or "?") .. " s")
   elseif snapshot.reachable ~= true then
     table.insert(lines, "Gerät nicht erreichbar")
   else

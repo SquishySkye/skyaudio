@@ -79,6 +79,9 @@ def subtitle(snapshot: dict) -> str:
         return "Senden ist aus"
     if not snapshot.get("host"):
         return "Bitte einen Empfänger wählen"
+    if snapshot.get("asleep"):
+        # Akku-Tiefschlaf: Ton geht trotzdem hin und weckt den Empfänger beim nächsten Aufwachen
+        return f"Empfänger schläft (Akku) – Ton weckt ihn in höchstens {snapshot.get('sleepIntervalS', '?')} s"
     if not snapshot.get("reachable"):
         return "Empfänger nicht erreichbar"
     device = snapshot.get("device") or {}

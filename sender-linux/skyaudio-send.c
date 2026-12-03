@@ -154,6 +154,10 @@ struct app {
   // Funkverbindung weg (außer Reichweite, Akku leer, Tiefschlaf). Dann meldet der Sender "link down" auf stdout,
   // und der Dienst pausiert laufende Videos und Musik, statt sie ins Leere spielen zu lassen.
   atomic_llong last_audio_ms;     // zuletzt ein Audiopaket verschickt
+  // Beginn des laufenden Tonstücks (nach mehr als AUDIO_GAP_MS ohne Ton). War das Gerät da schon still, schläft es
+  // wohl (Akku-Tiefschlaf) und wacht erst beim nächsten Weckzeitpunkt auf: Das ist kein Verbindungsverlust, und
+  // die Musik darf dann nicht pausiert werden, sonst wacht es auf, hört nichts und schläft gleich wieder ein.
+  atomic_llong audio_run_start_ms;
 
   // Gerätekennung (bleibt über Neustarts gleich, ~/.config/skyaudio/device-id) und Anzeigename (Rechnername)
   uint64_t device_id;
@@ -163,6 +167,7 @@ struct app {
 };
 
 #define LINK_LOSS_MS 4000  // 4 verpasste Rückmeldungen: einzelne verlorene SKYF bei schwachem Funk lösen nichts aus
+#define AUDIO_GAP_MS 1000  // so lange ohne Ton = neues Tonstück (Pause, Wiedergabe angehalten)
 
 static long long now_ms(void) {
   struct timespec now;
@@ -278,7 +283,11 @@ static void send_packet(struct app *app, const uint8_t *packet, size_t payload_b
     if (length > 0) {
       sendto(app->socket_fd, data, length, MSG_DONTWAIT, (struct sockaddr *)&app->target, sizeof(app->target));
       const bool is_audio = ((const struct sky_header *)packet)->type == SKY_TYPE_AUDIO;
-      if (is_audio && payload_bytes > 0) atomic_store(&app->last_audio_ms, now_ms());
+      if (is_audio && payload_bytes > 0) {
+        const long long sent_at = now_ms();
+        if (sent_at - atomic_load(&app->last_audio_ms) > AUDIO_GAP_MS) atomic_store(&app->audio_run_start_ms, sent_at);
+        atomic_store(&app->last_audio_ms, sent_at);
+      }
       // Nur Audiopakete für Nachforderungen aufheben (Stop und Hello haben keinen Ton).
       if (is_audio && payload_bytes > 0 && app->history != NULL && length <= SKY_MAX_WIRE) {
         struct sent_packet *slot = &app->history[app->history_next++ % HISTORY_PACKETS];
@@ -541,9 +550,11 @@ static void *feedback_thread(void *userdata) {
   bool link_down = false;
   while (!atomic_load(&app->stopping)) {
     // Verbindungswächter (läuft mindestens alle 200 ms, dank Zeitlimit). Ausgelöst nur, wenn nach der letzten
-    // Rückmeldung noch Ton rausging: Wer einfach nichts abspielt, bekommt kein "link down".
+    // Rückmeldung noch Ton rausging: Wer einfach nichts abspielt, bekommt kein "link down". Und nur, wenn das Gerät
+    // beim Start dieses Tonstücks noch geantwortet hat; sonst schläft es nur und wird gleich vom Ton geweckt.
     const long long feedback_at = atomic_load(&app->last_feedback_ms);
-    if (!link_down && feedback_at > 0 && atomic_load(&app->last_audio_ms) > feedback_at &&
+    const bool answered_at_start = atomic_load(&app->audio_run_start_ms) - feedback_at < LINK_LOSS_MS;
+    if (!link_down && feedback_at > 0 && answered_at_start && atomic_load(&app->last_audio_ms) > feedback_at &&
         now_ms() - feedback_at > LINK_LOSS_MS) {
       link_down = true;
       printf("link down\n");

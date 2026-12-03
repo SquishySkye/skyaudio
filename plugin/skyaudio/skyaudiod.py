@@ -47,6 +47,11 @@ POLL_SECONDS = 2.0
 AUTO_SCAN_SECONDS = 30.0
 HEARTBEAT_SECONDS = 5.0
 OFFLINE_RESTORE_SECONDS = 10.0  # So lange darf das Gerät fehlen, bevor der alte Ausgang zurückkommt
+# Akku-Empfänger schlafen zwischen kurzen Wachphasen (Weckabstand meldet er in power.sleepLog.nextIntervalS).
+# So lange nach dem letzten Kontakt gilt er als "schläft" statt "weg": Ziel und Ausgang bleiben, damit er beim
+# nächsten Aufwachen den Ton bekommt und wach bleibt. Drei Abstände, weil eine Abfrage eine Wachphase verpassen kann.
+SLEEP_MISSED_WAKES = 3
+SLEEP_GRACE_SECONDS = 30.0
 
 # MPRIS-Player, die nicht auf diesem PC spielen und darum nie pausiert werden: KDE Connect spiegelt die Player des
 # Handys hierher. Pausieren hieße, die Musik am Handy anzuhalten, obwohl nur der PC-Empfänger weg ist.
@@ -197,6 +202,7 @@ class Service:
         self.scanning = False
         self.device: dict | None = None     # letzte Antwort von /api/status
         self.last_seen = 0.0
+        self.sleep_interval = 0.0           # zuletzt gemeldeter Weckabstand in s; 0 = Gerät schläft nicht
         self.problem = ""
 
         self.sender: subprocess.Popen | None = None
@@ -375,6 +381,7 @@ class Service:
             enabled = self.config["enabled"]
             host = self.config["host"]
             reachable = self.device is not None
+            asleep = self.device_asleep()
 
             if not enabled:
                 self.release_default_sink()
@@ -385,8 +392,9 @@ class Service:
                 self.restart_sender_keeping_output()
             self.ensure_sender()
             self.update_sender_cipher(host)  # vor dem Ziel: das erste Paket geht schon mit dem richtigen Verfahren
-            self.set_sender_target(host if reachable else "")
-            if reachable:
+            # Schlafendes Gerät: weiter hinschicken, damit es beim Aufwachen Ton hört und wach bleibt.
+            self.set_sender_target(host if reachable or asleep else "")
+            if reachable or asleep:
                 self.take_default_sink()
             elif time.monotonic() - self.last_seen > OFFLINE_RESTORE_SECONDS:
                 # Gerät weg: Ton zurück auf den alten Ausgang, statt ihn ins Leere zu schicken.
@@ -396,6 +404,7 @@ class Service:
         host = self.config["host"]
         if not host:
             self.device = None
+            self.sleep_interval = 0.0  # kein Gerät, also auch keins, das schläft
             return
         try:
             status = http_json(host, "/api/status")
@@ -403,8 +412,18 @@ class Service:
             status["volume"] = round(float(status.get("volume", 0)) * 100)
             self.device = status
             self.last_seen = time.monotonic()
+            # Weckabstand merken: Ohne Angabe (ältere Firmware, Netzteil-Betrieb ohne Schlaf) gilt Wegsein als weg.
+            sleep_log = (status.get("power") or {}).get("sleepLog") or {}
+            self.sleep_interval = float(sleep_log.get("nextIntervalS") or 0)
         except (OSError, ValueError, urllib.error.URLError):
             self.device = None
+
+    def device_asleep(self) -> bool:
+        """Gerät gerade nicht erreichbar, schläft aber vermutlich nur (Akku) und wacht bald von selbst auf."""
+        if self.device is not None or self.sleep_interval <= 0 or self.last_seen <= 0:
+            return False
+        limit = self.sleep_interval * SLEEP_MISSED_WAKES + SLEEP_GRACE_SECONDS
+        return time.monotonic() - self.last_seen < limit
 
     def run_scan(self) -> None:
         self.scanning = True
@@ -434,6 +453,8 @@ class Service:
                 "enabled": self.config["enabled"],
                 "host": self.config["host"],
                 "reachable": self.device is not None,
+                "asleep": self.device_asleep(),  # schläft (Akku), Ton geht trotzdem hin und weckt es
+                "sleepIntervalS": round(self.sleep_interval),
                 "device": self.device,
                 "found": self.found,
                 "scanning": self.scanning,
