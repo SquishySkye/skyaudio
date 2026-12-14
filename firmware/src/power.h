@@ -19,9 +19,18 @@
 
 namespace skyaudio {
 
+// Pins, die im Tiefschlaf auf einen festen Pegel gezogen werden. Ohne das schweben sie: Der DAC (PCM5102A) sieht
+// dann Störungen auf Takt- und Wortleitung als Takt und bleibt halb wach, und eine LED gegen 3,3 V kann glimmen.
+// Beides zieht über Stunden mehr Strom als der schlafende ESP selbst. -1 = nicht benutzt.
+struct SleepPins {
+  int bck = -1, lrck = -1, dout = -1, mclk = -1;  // I2S zum DAC: im Schlaf auf LOW (DAC erkennt "Takt steht")
+  int led = -1;                                   // Status-LED: im Schlaf aus
+  bool ledActiveLow = false;                      // einfarbige XIAO-LED leuchtet bei LOW, also dann HIGH halten
+};
+
 class PowerManager {
  public:
-  void begin();
+  void begin(const SleepPins& pins);
   // Hauptschleife. streaming = ein Sender schickt Ton; engaged = jemand ist sonst dabei (Hotspot, Weboberfläche).
   // reason: kurz, was gerade wach hält (fürs Schlafprotokoll), nullptr = nichts
   void loop(bool streaming, bool engaged, bool ecoAllowed, int sleepNoLinkMin, class WifiManager& wifi,

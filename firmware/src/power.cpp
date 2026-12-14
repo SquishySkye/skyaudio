@@ -16,7 +16,8 @@ constexpr uint32_t kIdleToEcoMs = 30000;
 // nach und schicken dann Ton), höchstens aber kWindowMaxMs, falls der Router nicht antwortet.
 // 3 s reichen: Sender schicken laufend Ton (und alle 2 s ein Hello), das erste Paket kommt Millisekunden nach der
 // Anmeldung. Vorher 5 s; jede Sekunde wach kostet mit Funk rund 100 mA.
-constexpr uint32_t kWindowAfterLinkMs = 3000;
+// 1,5 s: Ein spielender Sender schickt alle 2,5 ms ein Paket, das kommt praktisch sofort. Vorher 3 s.
+constexpr uint32_t kWindowAfterLinkMs = 1500;
 constexpr uint32_t kWindowMaxMs = 12000;
 // Weckabstand wächst mit der Ruhe: erste halbe Stunde alle 30 s, dann jede Minute, nach 1,5 h alle 2 min. Über
 // Nacht sind das ~5 statt ~16 % der Zeit wach. Wer danach Musik startet, wartet schlimmstenfalls 2 min (oder
@@ -35,6 +36,8 @@ RTC_DATA_ATTR uint32_t rtcAwakeMs = 0;       // Summe der Wachzeit dieser Weckvo
 RTC_DATA_ATTR uint32_t rtcSleptS = 0;        // Summe der geplanten Schlafzeit
 RTC_DATA_ATTR uint32_t rtcKeptAwake = 0;     // so oft hielt jemand den ESP nach dem Wecken wach
 RTC_DATA_ATTR char rtcLastReason[24] = "";   // was ihn zuletzt wach gehalten hat
+RTC_DATA_ATTR uint32_t rtcLinkMsSum = 0;     // Summe der Zeit vom Aufwachen bis zur WLAN-Anmeldung
+RTC_DATA_ATTR uint32_t rtcLinkCount = 0;     // so oft kam die Anmeldung zustande (für den Mittelwert)
 
 // Der RTC-Speicher geht mit leerem Akku verloren. Darum wird das Protokoll gelegentlich in den Flash (NVS)
 // geschrieben (jeder 10. Schlaf, ~alle 5–20 min) und nach dem nächsten Einschalten als "previousLog" gezeigt:
@@ -60,9 +63,34 @@ bool havePreviousLog = false;
 constexpr gpio_num_t kWakeButton = GPIO_NUM_0;   // BOOT-Taste, gedrückt = LOW
 constexpr uint32_t kEcoCpuMhz = 80;              // reicht für WLAN, Webserver und den ruhenden Audio-Task
 constexpr uint32_t kFullCpuMhz = 240;
+
+SleepPins sleepPins;
+
+// RTC-Pins behalten ihre Schlaf-Einstellung über das Aufwachen hinaus. Darum vor dem Start von I2S und LED wieder
+// auf normale Pins zurückstellen, sonst bliebe der Ausgang am Pull-Widerstand hängen.
+void releasePin(int pin) {
+  if (pin >= 0 && rtc_gpio_is_valid_gpio(static_cast<gpio_num_t>(pin))) rtc_gpio_deinit(static_cast<gpio_num_t>(pin));
+}
+
+// Pin im Tiefschlaf über den RTC-Pull-Widerstand auf festen Pegel legen (zieht praktisch keinen Strom).
+void parkPin(int pin, bool high) {
+  if (pin < 0 || !rtc_gpio_is_valid_gpio(static_cast<gpio_num_t>(pin))) return;
+  const auto gpio = static_cast<gpio_num_t>(pin);
+  rtc_gpio_init(gpio);
+  rtc_gpio_set_direction(gpio, RTC_GPIO_MODE_DISABLED);  // kein Treiber, nur der Pull-Widerstand
+  if (high) {
+    rtc_gpio_pulldown_dis(gpio);
+    rtc_gpio_pullup_en(gpio);
+  } else {
+    rtc_gpio_pullup_dis(gpio);
+    rtc_gpio_pulldown_en(gpio);
+  }
+}
 }  // namespace
 
-void PowerManager::begin() {
+void PowerManager::begin(const SleepPins& pins) {
+  sleepPins = pins;
+  for (int pin : {pins.bck, pins.lrck, pins.dout, pins.mclk, pins.led}) releasePin(pin);
   wokeByTimer_ = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
   if (wokeByTimer_) {
     ++rtcWakes;
@@ -73,7 +101,7 @@ void PowerManager::begin() {
       havePreviousLog = preferences.getBytes("cur", &previousLog, sizeof(previousLog)) == sizeof(previousLog);
       preferences.end();
     }
-    rtcQuietCycles = rtcWakes = rtcAwakeMs = rtcSleptS = rtcKeptAwake = 0;
+    rtcQuietCycles = rtcWakes = rtcAwakeMs = rtcSleptS = rtcKeptAwake = rtcLinkMsSum = rtcLinkCount = 0;
     rtcLastReason[0] = 0;
   }
 }
@@ -123,7 +151,11 @@ void PowerManager::loop(bool streaming, bool engaged, bool ecoAllowed, int sleep
   if (wokeByTimer_) {
     // Kurzes Wachfenster: erst die Anmeldung abwarten, dann ein paar Sekunden lauschen.
     if (wifi.hasLink()) {
-      if (linkUpSinceMs_ == 0) linkUpSinceMs_ = now;
+      if (linkUpSinceMs_ == 0) {
+        linkUpSinceMs_ = now;
+        rtcLinkMsSum += now;  // millis zählt ab dem Aufwachen: so lange dauerte die Anmeldung
+        ++rtcLinkCount;
+      }
       if (now - linkUpSinceMs_ < kWindowAfterLinkMs) return;
     } else if (now - noLinkSinceMs_ < kWindowMaxMs) {
       return;
@@ -144,6 +176,9 @@ void PowerManager::loop(bool streaming, bool engaged, bool ecoAllowed, int sleep
   rtc_gpio_pullup_en(kWakeButton);
   rtc_gpio_pulldown_dis(kWakeButton);
   esp_sleep_enable_ext0_wakeup(kWakeButton, 0);
+  // DAC-Leitungen auf LOW: Der PCM5102A geht bei stehendem Takt in den Stromsparzustand. LED sicher aus.
+  for (int pin : {sleepPins.bck, sleepPins.lrck, sleepPins.dout, sleepPins.mclk}) parkPin(pin, false);
+  parkPin(sleepPins.led, sleepPins.ledActiveLow);
   esp_deep_sleep_start();
 }
 
@@ -160,6 +195,7 @@ void PowerManager::statusJson(JsonObject root) const {
   log["lastReason"] = rtcLastReason;
   log["quietCycles"] = rtcQuietCycles;
   log["nextIntervalS"] = static_cast<uint32_t>(sleepIntervalUs(rtcQuietCycles) / 1000000);
+  log["linkAvgMs"] = rtcLinkCount ? rtcLinkMsSum / rtcLinkCount : 0;  // Aufwachen bis WLAN steht, im Mittel
   if (havePreviousLog) {
     // Stand vor dem letzten Einschalten (z. B. bis der Akku leer war)
     JsonObject previous = root["previousLog"].to<JsonObject>();

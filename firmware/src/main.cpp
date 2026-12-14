@@ -176,7 +176,17 @@ void setup() {
   }
   ledPin = pins.led;
   battery.begin(pins.battery);
-  power.begin();
+  // Pins, die im Tiefschlaf festgelegt werden (siehe SleepPins): I2S zum DAC und die Status-LED
+  SleepPins sleepPins;
+  sleepPins.bck = pins.bck;
+  sleepPins.lrck = pins.lrck;
+  sleepPins.dout = pins.dout;
+  sleepPins.mclk = pins.mclk;
+  sleepPins.led = pins.led;
+#ifdef SKYAUDIO_LED_MONO
+  sleepPins.ledActiveLow = true;  // XIAO-LED leuchtet bei LOW
+#endif
+  power.begin(sleepPins);
 
   // Im abgesicherten Modus kein Audio: Dort lag bisher der wahrscheinlichste Absturzgrund.
   if (SafeMode::active()) {
