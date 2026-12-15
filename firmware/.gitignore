@@ -1,0 +1,6 @@
+
+# Erzeugt beim Neubau der ESP-IDF-Bibliotheken (custom_sdkconfig im XIAO-Abschnitt)
+.dummy/
+managed_components/
+sdkconfig.defaults
+sdkconfig.xiao
