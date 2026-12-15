@@ -63,6 +63,11 @@ void WifiManager::begin(SettingsStore& store, std::function<bool()> isStreaming)
     lastDisconnectReason_.store(info.wifi_sta_disconnected.reason, std::memory_order_relaxed);
     lastDisconnectMs_.store(millis(), std::memory_order_relaxed);
   }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  // Anmeldung am Router fertig (vor der IP): Zeitpunkt und Verfahren für das Schlafprotokoll merken
+  WiFi.onEvent([this](arduino_event_id_t, arduino_event_info_t info) {
+    if (associatedAtMs_.load(std::memory_order_relaxed) == 0) associatedAtMs_.store(millis(), std::memory_order_relaxed);
+    associatedAuth_.store(static_cast<uint8_t>(info.wifi_sta_connected.authmode), std::memory_order_relaxed);
+  }, ARDUINO_EVENT_WIFI_STA_CONNECTED);
   WiFi.mode(WIFI_STA);
   {
     auto guard = store_->lock();

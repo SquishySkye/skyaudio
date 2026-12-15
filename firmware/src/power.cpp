@@ -40,6 +40,9 @@ RTC_DATA_ATTR uint32_t rtcLinkMsSum = 0;     // Summe der Zeit vom Aufwachen bis
 RTC_DATA_ATTR uint32_t rtcLinkCount = 0;     // so oft kam die Anmeldung zustande (für den Mittelwert)
 RTC_DATA_ATTR uint32_t rtcSetupMsSum = 0;    // Summe: Aufwachen bis setup() beginnt
 RTC_DATA_ATTR uint32_t rtcWifiStartMsSum = 0;  // Summe: Aufwachen bis das WLAN gestartet wird
+RTC_DATA_ATTR uint32_t rtcAssocMsSum = 0;    // Summe: Aufwachen bis die Anmeldung am Router steht (vor der IP)
+RTC_DATA_ATTR uint32_t rtcFailSum = 0;       // Summe der Trennungen/Fehlversuche vor der Anmeldung
+RTC_DATA_ATTR uint8_t rtcLastAuth = 0;       // zuletzt ausgehandeltes Verfahren (wifi_auth_mode_t)
 
 // Der RTC-Speicher geht mit leerem Akku verloren. Darum wird das Protokoll gelegentlich in den Flash (NVS)
 // geschrieben (jeder 10. Schlaf, ~alle 5–20 min) und nach dem nächsten Einschalten als "previousLog" gezeigt:
@@ -104,7 +107,7 @@ void PowerManager::begin(const SleepPins& pins) {
       preferences.end();
     }
     rtcQuietCycles = rtcWakes = rtcAwakeMs = rtcSleptS = rtcKeptAwake = rtcLinkMsSum = rtcLinkCount = 0;
-    rtcSetupMsSum = rtcWifiStartMsSum = 0;
+    rtcSetupMsSum = rtcWifiStartMsSum = rtcAssocMsSum = rtcFailSum = 0;
     rtcLastReason[0] = 0;
   }
 }
@@ -159,6 +162,9 @@ void PowerManager::loop(bool streaming, bool engaged, bool ecoAllowed, int sleep
         rtcLinkMsSum += now;  // millis zählt ab dem Aufwachen: so lange dauerte die Anmeldung
         rtcSetupMsSum += setupStartMs_;
         rtcWifiStartMsSum += wifiStartMs_;
+        rtcAssocMsSum += wifi.associatedAtMs();
+        rtcFailSum += wifi.disconnectCount();
+        rtcLastAuth = wifi.associatedAuth();
         ++rtcLinkCount;
       }
       if (now - linkUpSinceMs_ < kWindowAfterLinkMs) return;
@@ -203,7 +209,10 @@ void PowerManager::statusJson(JsonObject root) const {
   // Wo die Zeit nach dem Wecken bleibt, im Mittel ab Aufwachen (millis): setup() beginnt, WLAN startet, WLAN steht
   log["setupAvgMs"] = rtcLinkCount ? rtcSetupMsSum / rtcLinkCount : 0;
   log["wifiStartAvgMs"] = rtcLinkCount ? rtcWifiStartMsSum / rtcLinkCount : 0;
+  log["assocAvgMs"] = rtcLinkCount ? rtcAssocMsSum / rtcLinkCount : 0;  // am Router angemeldet (vor der IP)
   log["linkAvgMs"] = rtcLinkCount ? rtcLinkMsSum / rtcLinkCount : 0;
+  log["failsPerWake"] = rtcLinkCount ? static_cast<float>(rtcFailSum) / rtcLinkCount : 0.f;  // Fehlversuche
+  log["auth"] = rtcLastAuth;  // 3 = WPA2-PSK, 6 = WPA3-SAE, 7 = WPA2/WPA3 gemischt
   if (havePreviousLog) {
     // Stand vor dem letzten Einschalten (z. B. bis der Akku leer war)
     JsonObject previous = root["previousLog"].to<JsonObject>();

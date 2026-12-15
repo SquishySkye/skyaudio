@@ -51,6 +51,9 @@ class WifiManager {
   int linkRssi();  // dBm der Funkstrecke für den Ton, 0 = unbekannt
   // Gibt es überhaupt eine Verbindung? Im Heimnetz verbunden oder mindestens ein Gerät am Hotspot.
   bool hasLink();
+  uint32_t associatedAtMs() const { return associatedAtMs_.load(std::memory_order_relaxed); }
+  uint8_t associatedAuth() const { return associatedAuth_.load(std::memory_order_relaxed); }
+  uint32_t disconnectCount() const { return disconnects_.load(std::memory_order_relaxed); }
   bool hasHotspotClients();      // jemand hängt am eigenen Hotspot (Handy unterwegs)
   // Während der kurzen Wachfenster im Tiefschlaf-Rhythmus kein Neben-Hotspot: Er kostet Zeit und Strom, und in
   // 3 s meldet sich dort ohnehin niemand an. Wer zu Hause sendet, weckt ihn über das Heim-WLAN.
@@ -68,6 +71,10 @@ class WifiManager {
   // Diagnose: Wie oft ist die Verbindung zum Router abgerissen, und warum (Grundcode des WLAN-Treibers,
   // z. B. 200 = Router nicht mehr gehört, 8 = abgemeldet, 15 = Schlüsselaustausch zu langsam).
   std::atomic<uint32_t> disconnects_{0};
+  // Erste Anmeldung am Router seit dem Start (millis, 0 = noch nicht) und das dabei ausgehandelte Verfahren
+  // (wifi_auth_mode_t, z. B. 3 = WPA2, 7 = WPA2/WPA3). Fürs Schlafprotokoll: Wie lange dauert Anmelden vs. IP?
+  std::atomic<uint32_t> associatedAtMs_{0};
+  std::atomic<uint8_t> associatedAuth_{0};
   std::atomic<uint8_t> lastDisconnectReason_{0};
   std::atomic<uint32_t> lastDisconnectMs_{0};
 
