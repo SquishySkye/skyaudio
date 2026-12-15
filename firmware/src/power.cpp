@@ -2,6 +2,10 @@
 
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
+#ifdef SKYAUDIO_LIGHT_SLEEP
+#include <esp_pm.h>
+#include <cstdio>
+#endif
 #include <Preferences.h>
 
 #include <cstring>
@@ -71,6 +75,15 @@ constexpr uint32_t kFullCpuMhz = 240;
 
 SleepPins sleepPins;
 
+#ifdef SKYAUDIO_LIGHT_SLEEP
+// Leichtschlaf-Firmware: Solange einer dieser Sperren gehalten wird, läuft der Prozessor voll und schläft nicht.
+// Ruhemodus = beide frei: Der Leerlauf schläft dann automatisch (Funk bleibt im WLAN angemeldet und wacht zu den
+// Beacons des Routers auf; ein ankommendes Paket weckt den ESP in Millisekunden).
+esp_pm_lock_handle_t awakeLock = nullptr;  // ESP_PM_NO_LIGHT_SLEEP
+esp_pm_lock_handle_t cpuLock = nullptr;    // ESP_PM_CPU_FREQ_MAX
+constexpr int kLightSleepMinMhz = 40;      // Quarztakt: Untergrenze im Leerlauf
+#endif
+
 // RTC-Pins behalten ihre Schlaf-Einstellung über das Aufwachen hinaus. Darum vor dem Start von I2S und LED wieder
 // auf normale Pins zurückstellen, sonst bliebe der Ausgang am Pull-Widerstand hängen.
 void releasePin(int pin) {
@@ -95,7 +108,19 @@ void parkPin(int pin, bool high) {
 
 void PowerManager::begin(const SleepPins& pins) {
   sleepPins = pins;
-  for (int pin : {pins.bck, pins.lrck, pins.dout, pins.mclk, pins.led}) releasePin(pin);
+  for (int pin : {pins.bck, pins.lrck, pins.dout, pins.mclk, pins.led, pins.dacPower, pins.dacPower2}) releasePin(pin);
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  esp_pm_config_t config = {};
+  config.max_freq_mhz = kFullCpuMhz;
+  config.min_freq_mhz = kLightSleepMinMhz;
+  config.light_sleep_enable = true;
+  if (esp_pm_configure(&config) != ESP_OK) log_e("Energieverwaltung (Leichtschlaf) nicht verfügbar");
+  esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "sky-awake", &awakeLock);
+  esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "sky-cpu", &cpuLock);
+  // Beim Start wach und schnell (Anmeldung, Einrichtung); der Ruhemodus gibt die Sperren frei.
+  if (awakeLock != nullptr) esp_pm_lock_acquire(awakeLock);
+  if (cpuLock != nullptr) esp_pm_lock_acquire(cpuLock);
+#endif
   wokeByTimer_ = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
   if (wokeByTimer_) {
     ++rtcWakes;
@@ -115,21 +140,43 @@ void PowerManager::begin(const SleepPins& pins) {
 void PowerManager::enterEco(WifiManager& wifi) {
   eco_ = true;
   wifi.setEcoRadio(true);
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  // Sperren frei: Takt und Leichtschlaf regelt ab jetzt die Energieverwaltung (setCpuFrequencyMhz verträgt
+  // sich nicht mit ihr)
+  if (cpuLock != nullptr) esp_pm_lock_release(cpuLock);
+  if (awakeLock != nullptr) esp_pm_lock_release(awakeLock);
+  return;
+#endif
   setCpuFrequencyMhz(kEcoCpuMhz);
 }
 
 void PowerManager::leaveEco(WifiManager& wifi) {
   eco_ = false;
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  if (awakeLock != nullptr) esp_pm_lock_acquire(awakeLock);
+  if (cpuLock != nullptr) esp_pm_lock_acquire(cpuLock);
+#else
   setCpuFrequencyMhz(kFullCpuMhz);  // zuerst: Die Audiokette braucht die volle Rechenleistung
+#endif
   wifi.setEcoRadio(false);
 }
 
 void PowerManager::loop(bool streaming, bool engaged, bool ecoAllowed, int sleepNoLinkMin, WifiManager& wifi,
-                        const char* reason) {
+                        const char* reason, bool streamRunning, int lightSleepMin) {
   const uint32_t now = millis();
 
   // --- Ruhemodus ---
-  if (streaming || !ecoAllowed) {
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  // Leichtschlaf nur ohne jeden Stream und ohne jemanden an der Oberfläche: Beides braucht sofortige Antwort.
+  const bool keepFull = streaming || streamRunning || engaged || !ecoAllowed;
+  // Wie lange Leichtschlaf, bevor der Tiefschlaf-Rhythmus beginnt (Tiefschlaf ganz aus bleibt aus)
+  if (sleepNoLinkMin > 0 && lightSleepMin > 0) sleepNoLinkMin = lightSleepMin;
+#else
+  const bool keepFull = streaming || !ecoAllowed;
+  (void)streamRunning;
+  (void)lightSleepMin;
+#endif
+  if (keepFull) {
     idleSinceMs_ = 0;
     if (eco_) leaveEco(wifi);
   } else {
@@ -190,11 +237,37 @@ void PowerManager::loop(bool streaming, bool engaged, bool ecoAllowed, int sleep
   // DAC-Leitungen auf LOW: Der PCM5102A geht bei stehendem Takt in den Stromsparzustand. LED sicher aus.
   for (int pin : {sleepPins.bck, sleepPins.lrck, sleepPins.dout, sleepPins.mclk}) parkPin(pin, false);
   parkPin(sleepPins.led, sleepPins.ledActiveLow);
+  // DAC-Strom aus: direkt gespeist = LOW, P-MOSFET = HIGH (sein Pull-up hält ihn auch ohne den ESP aus)
+  for (int pin : {sleepPins.dacPower, sleepPins.dacPower2}) parkPin(pin, sleepPins.dacPowerActiveLow);
   esp_deep_sleep_start();
 }
 
 void PowerManager::statusJson(JsonObject root) const {
   root["eco"] = eco_;
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  root["lightSleep"] = true;
+  // Zeit je Energiezustand seit dem Start (SLEEP = Leichtschlaf) und wer gerade Sperren hält. Ersetzt das
+  // fehlende Strommessgerät: Der SLEEP-Anteil zeigt, wie viel der Ruhezeit wirklich geschlafen wird.
+  static char dump[1600];
+  FILE* stream = fmemopen(dump, sizeof(dump) - 1, "w");
+  if (stream != nullptr) {
+    esp_pm_dump_locks(stream);
+    const long length = ftell(stream);
+    fclose(stream);
+    dump[length > 0 && length < static_cast<long>(sizeof(dump)) ? length : 0] = 0;
+    // Rechenzeit je Task (Zähler in µs seit dem Start): Differenz zweier Abfragen zeigt, wer im Ruhemodus rechnet
+    static TaskStatus_t tasks[32];
+    uint32_t total = 0;
+    const UBaseType_t count = uxTaskGetSystemState(tasks, 32, &total);
+    JsonObject taskTimes = root["tasks"].to<JsonObject>();
+    for (UBaseType_t i = 0; i < count; ++i) taskTimes[tasks[i].pcTaskName] = tasks[i].ulRunTimeCounter;
+    JsonArray lines = root["pmStats"].to<JsonArray>();
+    char* save = nullptr;
+    for (char* line = strtok_r(dump, "\n", &save); line != nullptr; line = strtok_r(nullptr, "\n", &save)) {
+      lines.add(line);
+    }
+  }
+#endif
   root["cpuMhz"] = getCpuFrequencyMhz();
   root["wokeByTimer"] = wokeByTimer_;
   // Schlafprotokoll seit dem letzten Einschalten (siehe rtcWakes)

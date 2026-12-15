@@ -1,6 +1,10 @@
 #include "audio_engine.h"
 
+#include <driver/gpio.h>
 #include <driver/i2s_std.h>
+#ifdef SKYAUDIO_LIGHT_SLEEP
+#include <esp_pm.h>
+#endif
 #include <esp_timer.h>
 #include <esp_heap_caps.h>
 #include <lwip/sockets.h>
@@ -28,11 +32,40 @@ constexpr UBaseType_t kAudioPriority = 20;
 // Vollaussteuerung; knapp unter 2^31, damit 1.0f beim Umwandeln nicht überläuft.
 constexpr float kOutputScale = 2147483000.0f;
 
+// Ruhender Ausgang: So lange ohne Stream, dann I2S und DAC aus. Kurz genug, dass der Akku es merkt; lang genug,
+// dass eine Pause zwischen zwei Liedern den DAC nicht ständig schaltet.
+constexpr uint32_t kPauseAfterIdleMs = 5000;
+// Nach dem Einschalten des DAC-Stroms: PCM5102A-Anlauf plus Laden des Glättungskondensators
+constexpr uint32_t kDacPowerUpMs = 20;
+// Ruhender Audio-Task schaut so oft nach neuen Paketen (dazwischen darf der Prozessor schlafen)
+constexpr uint32_t kPausedPollMs = 20;
+
 }  // namespace
 
 bool AudioEngine::begin(const PinConfig& pins, const DspParams& params) {
   pins_ = pins;
   replyMutex_ = xSemaphoreCreateMutex();
+
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  // Solange Ton läuft, volle Taktrate und kein Leichtschlaf (der Schlaf würde den I2S-Takt anhalten)
+  esp_pm_lock_handle_t lock = nullptr;
+  if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "sky-audio", &lock) == ESP_OK) {
+    outputPmLock_ = lock;
+    esp_pm_lock_acquire(lock);
+  }
+#endif
+  // DAC-Strom einschalten, bevor I2S Takt liefert (sonst speisen die Leitungen den DAC über seine Schutzdioden)
+  for (int pin : {pins_.dacPower, pins_.dacPower2}) {
+    if (pin < 0) continue;
+    const auto gpio = static_cast<gpio_num_t>(pin);
+    gpio_reset_pin(gpio);
+    gpio_set_level(gpio, pins_.dacPowerActiveLow ? 1 : 0);  // zuerst "aus", dann erst als Ausgang
+    gpio_set_direction(gpio, GPIO_MODE_OUTPUT);
+    gpio_set_drive_capability(gpio, GPIO_DRIVE_CAP_3);    // stärkste Stufe (~40 mA), wenn der Pin selbst speist
+    gpio_sleep_sel_dis(gpio);                             // Pegel auch im Leichtschlaf halten
+  }
+  setDacPower(true);
+  if (pins_.dacPower >= 0 || pins_.dacPower2 >= 0) delay(kDacPowerUpMs);
 
   // Ein Ring je Spur, bevorzugt im PSRAM: groß, und der Zugriff erfolgt ohnehin blockweise durch den Cache.
   // Mit PSRAM bis zu AudioCore::kMaxLanes Sender gleichzeitig (je 512 KB), ohne nur einer (64 KB intern).
@@ -142,6 +175,63 @@ bool AudioEngine::startI2s(uint32_t sampleRate) {
   return true;
 }
 
+bool AudioEngine::outputPausable() const {
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  return true;  // ohne laufendes I2S kann der Prozessor in den Leichtschlaf
+#else
+  return pins_.dacPower >= 0 || pins_.dacPower2 >= 0;  // sonst bringt das Ruhen nur mit schaltbarem DAC etwas
+#endif
+}
+
+void AudioEngine::setDacPower(bool on) {
+  for (int pin : {pins_.dacPower, pins_.dacPower2}) {
+    if (pin >= 0) gpio_set_level(static_cast<gpio_num_t>(pin), pins_.dacPowerActiveLow ? !on : on);
+  }
+}
+
+void AudioEngine::pauseOutput() {
+  auto channel = static_cast<i2s_chan_handle_t>(txChannel_);
+  i2s_channel_disable(channel);
+  i2s_del_channel(channel);
+  txChannel_ = nullptr;
+  if (pins_.mute >= 0) digitalWrite(pins_.mute, LOW);
+  // I2S-Leitungen fest auf LOW: Ein Takt (oder HIGH) an einem stromlosen DAC speist ihn über seine Schutzdioden
+  // halb mit, und schwebende Leitungen hielten einen versorgten DAC wach.
+  for (int pin : {pins_.bck, pins_.lrck, pins_.dout, pins_.mclk}) {
+    if (pin < 0) continue;
+    const auto gpio = static_cast<gpio_num_t>(pin);
+    gpio_reset_pin(gpio);
+    gpio_pullup_dis(gpio);
+    gpio_set_level(gpio, 0);
+    gpio_set_direction(gpio, GPIO_MODE_OUTPUT);
+    gpio_sleep_sel_dis(gpio);
+  }
+  setDacPower(false);
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  if (outputPmLock_ != nullptr) esp_pm_lock_release(static_cast<esp_pm_lock_handle_t>(outputPmLock_));
+#endif
+  outputPaused_.store(true, std::memory_order_relaxed);
+  log_i("Ausgang ruht (I2S und DAC aus)");
+}
+
+bool AudioEngine::resumeOutput(uint32_t sampleRate) {
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  if (outputPmLock_ != nullptr) esp_pm_lock_acquire(static_cast<esp_pm_lock_handle_t>(outputPmLock_));
+#endif
+  setDacPower(true);
+  if (pins_.dacPower >= 0 || pins_.dacPower2 >= 0) vTaskDelay(pdMS_TO_TICKS(kDacPowerUpMs));
+  if (!startI2s(sampleRate)) {
+    setDacPower(false);
+#ifdef SKYAUDIO_LIGHT_SLEEP
+    if (outputPmLock_ != nullptr) esp_pm_lock_release(static_cast<esp_pm_lock_handle_t>(outputPmLock_));
+#endif
+    return false;
+  }
+  outputPaused_.store(false, std::memory_order_relaxed);
+  log_i("Ausgang läuft wieder");
+  return true;
+}
+
 void AudioEngine::changeSampleRate(uint32_t sampleRate) {
   auto channel = static_cast<i2s_chan_handle_t>(txChannel_);
   i2s_channel_disable(channel);
@@ -213,6 +303,10 @@ void AudioEngine::networkTask() {
       const AudioCrypto::Result opened = crypto_.open(packet, static_cast<size_t>(received), clearPacket, clearLength);
       SKY_T(t1);
       if (opened == AudioCrypto::Result::Ok) {
+        // Weckt einen ruhenden Ausgang. Bewusst vor onPacket und unabhängig vom Ergebnis: Einen neuen Stream
+        // nimmt der Kern erst an, wenn gerendert wird; wartete der Ausgang auf "angenommen", warteten beide
+        // ewig aufeinander (so passiert: kein Ton mehr, 0 Pakete).
+        acceptedPackets_.fetch_add(1, std::memory_order_relaxed);
         if (core_.onPacket(clearPacket, clearLength, millis()) == AudioCore::PacketResult::Accepted) {
           handleAccepted(socketFd, clearPacket, source);
         }
@@ -236,6 +330,7 @@ void AudioEngine::networkTask() {
       authFailures_.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
+    if (magic == kMagicAudio) acceptedPackets_.fetch_add(1, std::memory_order_relaxed);  // weckt (siehe oben)
     if (core_.onPacket(packet, static_cast<size_t>(received), millis()) == AudioCore::PacketResult::Accepted) {
       handleAccepted(socketFd, packet, source);
     }
@@ -332,10 +427,32 @@ void AudioEngine::audioTask() {
   static int32_t outputBlock[kRenderFramesHiRes * 2];
   uint32_t runningRate = core_.outputRate();
   StreamState lastState = StreamState::Idle;
-  const auto channel = static_cast<i2s_chan_handle_t>(txChannel_);
+  auto channel = static_cast<i2s_chan_handle_t>(txChannel_);
+  const bool pausable = outputPausable();
+  uint32_t idleSinceMs = 0;       // seit wann kein Stream läuft (0 = läuft)
+  uint32_t blocksSinceCheck = 0;  // Zustand nur alle ~50 Blöcke prüfen, stats() ist nicht umsonst
 
   float smoothedLoad = 0.f;
   for (;;) {
+    if (outputPaused_.load(std::memory_order_relaxed)) {
+      // Ruhend: Erst ein neu angenommenes Paket (oder eine Raumgruppe als Folger) startet den Ausgang wieder.
+      // Der Zustand wechselt erst beim Rendern von Idle weg, darum zählt hier das Paket selbst.
+      const uint32_t seen = acceptedPackets_.load(std::memory_order_relaxed);
+      while (acceptedPackets_.load(std::memory_order_relaxed) == seen &&
+             core_.roomMode() != AudioCore::RoomMode::Follower) {
+        vTaskDelay(pdMS_TO_TICKS(kPausedPollMs));
+      }
+      runningRate = core_.outputRate();
+      if (!resumeOutput(runningRate)) {
+        vTaskDelay(pdMS_TO_TICKS(1000));  // I2S klemmt: später noch einmal
+        continue;
+      }
+      channel = static_cast<i2s_chan_handle_t>(txChannel_);
+      idleSinceMs = 0;
+      blocksSinceCheck = 0;
+      lastState = StreamState::Idle;
+    }
+
     // Gemessen wird nur die eigene Rechenzeit, nicht das Warten auf den DMA-Puffer weiter unten.
     const int64_t workStart = esp_timer_get_time();
     // Wann dieser Block zu hören ist: jetzt plus die Blöcke, die schon im DMA-Puffer warten. Auf allen ESPs gleich,
@@ -364,6 +481,22 @@ void AudioEngine::audioTask() {
     // Blockiert, bis im DMA-Puffer Platz ist. Dieser Aufruf gibt den Takt der ganzen Schleife vor.
     size_t written = 0;
     i2s_channel_write(channel, outputBlock, blockFrames * 2 * sizeof(int32_t), &written, portMAX_DELAY);
+
+    // Ohne Stream nach kPauseAfterIdleMs ruhen lassen (Folger einer Raumgruppe nie: Sein Gleichlauf braucht
+    // durchgehendes Rendern).
+    if (pausable && ++blocksSinceCheck >= 50) {
+      blocksSinceCheck = 0;
+      const uint32_t now = millis();
+      const bool idle = core_.stats().state == StreamState::Idle && core_.roomMode() != AudioCore::RoomMode::Follower;
+      if (!idle) {
+        idleSinceMs = 0;
+      } else if (idleSinceMs == 0) {
+        idleSinceMs = now;
+      } else if (now - idleSinceMs >= kPauseAfterIdleMs) {
+        pauseOutput();
+        continue;
+      }
+    }
 
     // Optionaler Mute-Pin: Der DAC ist während der Ruhe stumm, damit nichts rauscht oder knackt.
     if (pins_.mute >= 0) {

@@ -38,6 +38,12 @@ struct PinConfig {
   int dout = SKYAUDIO_DEFAULT_DOUT;
   int mclk = -1;   // -1 = aus. PCM5102A erzeugt den Takt selbst, ein UDA1334A/ES9023 kann ihn brauchen.
   int mute = -1;   // -1 = aus. Sonst HIGH während der Wiedergabe (z. B. XSMT am PCM5102A).
+  // DAC-Stromversorgung schaltbar (spart im Akkubetrieb rund 20 mA): -1 = nicht verdrahtet, DAC hängt fest an 3V3.
+  // Entweder der DAC hängt direkt an einem oder zwei Pins (parallel, je ~10 mA), oder ein P-MOSFET schaltet ihn
+  // (dacPowerActiveLow: Gate auf LOW = an, Pull-up 100 kΩ hält ihn im Schlaf aus).
+  int dacPower = -1;
+  int dacPower2 = -1;
+  bool dacPowerActiveLow = false;
 #ifdef SKYAUDIO_DEFAULT_BATTERY
   int battery = SKYAUDIO_DEFAULT_BATTERY;  // Messpin des Akku-Spannungsteilers (platformio.ini), -1 = keiner
 #else
@@ -67,6 +73,9 @@ struct Settings {
   int txPowerDbm = 20;      // 8..20 dBm, weniger spart Strom, wenn Sender direkt daneben liegt
   bool ecoIdle = true;      // ohne Ton nach 30 s Funk und Prozessor drosseln (bleibt erreichbar)
   int sleepNoLinkMin = 5;   // ganz ohne Verbindung nach so vielen Minuten Tiefschlaf, 0 = nie
+  // Nur mit Leichtschlaf-Firmware: so lange nach dem letzten Ton im Leichtschlaf bleiben (im WLAN, Ton weckt in
+  // unter einer Sekunde), erst danach in den Tiefschlaf-Rhythmus. 0 = gleich Tiefschlaf wie ohne Leichtschlaf.
+  int lightSleepMin = 180;
   // Status-LED: 0 = immer aus, 1 = nur ohne Verbindung (blinkt), 2 = immer (zeigt jeden Zustand).
   // Die Lade-LED des XIAO hängt direkt am Ladechip und lässt sich nicht abschalten.
   int ledMode = 1;

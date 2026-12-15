@@ -320,6 +320,7 @@ font-weight:600;transition:transform .35s cubic-bezier(.2,1.3,.4,1);max-width:90
       <option value="0">Aus</option>
     </select></div>
     <div class="row"><label for="sleepNoLinkMin">Tiefschlaf, wenn niemand sendet, nach</label><input type="number" id="sleepNoLinkMin" min="0" max="120" style="width:5em"><span class="note">min (0 = nie). Gilt auch im Heim-WLAN. Wacht alle 30 s kurz auf, Sender finden ihn dann von selbst (bis etwa 40 s). Sofort wach mit der BOOT-Taste.</span></div>
+    <div class="row" id="lightSleepRow" hidden><label for="lightSleepMin">Leichtschlaf nach dem letzten Ton</label><input type="number" id="lightSleepMin" min="0" max="1440" style="width:5em"><span class="note">min. So lange bleibt er im WLAN und ist in unter einer Sekunde da, wenn ein Sender startet (verbraucht wenig). Danach Tiefschlaf wie oben.</span></div>
 
     <!-- Audio-Verschlüsselung: dasselbe Passwort muss in jedem Sender stehen -->
     <h3 style="margin-top:18px">Ton verschlüsseln</h3>
@@ -338,6 +339,10 @@ font-weight:600;transition:transform .35s cubic-bezier(.2,1.3,.4,1);max-width:90
       <div class="row"><label for="pinMute">Mute (XSMT)</label><input type="number" id="pinMute" min="-1" max="48"></div>
       <div class="row"><label for="pinLed">RGB-LED</label><input type="number" id="pinLed" min="-1" max="48"></div>
       <div class="row"><label for="pinBattery">Akku-Messung</label><input type="number" id="pinBattery" min="-1" max="48"></div>
+      <div class="row"><label for="pinDacPower">DAC-Strom</label><input type="number" id="pinDacPower" min="-1" max="48"></div>
+      <div class="row"><label for="pinDacPower2">DAC-Strom (2. Pin)</label><input type="number" id="pinDacPower2" min="-1" max="48"></div>
+      <div class="row"><label class="switch"><input type="checkbox" id="pinDacPowerLow"> Über P-MOSFET (LOW = an)</label></div>
+      <p class="note">DAC-Strom: Der DAC wird nur bei Ton eingeschaltet und spart sonst rund 20 mA. Direkt an einem oder zwei Pins (parallel, plus 47–100 µF am DAC) oder über einen P-MOSFET mit 100 kΩ Pull-up am Gate.</p>
       <button id="pinsApply">Anschlüsse speichern</button>
     </details>
 
@@ -858,6 +863,11 @@ function applyConfig() {
   $("pinMute").value = config.pins.mute;
   $("pinLed").value = config.pins.led;
   $("pinBattery").value = config.pins.battery ?? -1;
+  $("pinDacPower").value = config.pins.dacPower ?? -1;
+  $("pinDacPower2").value = config.pins.dacPower2 ?? -1;
+  $("pinDacPowerLow").checked = config.pins.dacPowerActiveLow === true;
+  $("lightSleepRow").hidden = config.lightSleepBuild !== true;
+  $("lightSleepMin").value = config.lightSleepMin ?? 180;
   config.mix = config.mix || {mode: 2, priority: "", fadeMs: 400, devices: []};
   config.rooms = config.rooms || {members: [], delayMs: 150};
   $("roomDelay").value = config.rooms.delayMs ?? 150;
@@ -1281,6 +1291,7 @@ function wire() {
   });
   $("ledMode").addEventListener("change", () => saveConfig({ledMode: Number($("ledMode").value)}));
   $("sleepNoLinkMin").addEventListener("change", () => saveConfig({sleepNoLinkMin: Number($("sleepNoLinkMin").value)}));
+  $("lightSleepMin").addEventListener("change", () => saveConfig({lightSleepMin: Number($("lightSleepMin").value)}));
   $("audioKeyApply").addEventListener("click", async () => {
     const key = $("audioKey").value;
     if (key.length < 8) { toast("Das Audio-Passwort braucht mindestens 8 Zeichen", true); return; }
@@ -1298,9 +1309,10 @@ function wire() {
   });
   $("pinsApply").addEventListener("click", async () => {
     const pins = {};
-    for (const [key, id] of [["bck", "pinBck"], ["lrck", "pinLrck"], ["dout", "pinDout"], ["mclk", "pinMclk"], ["mute", "pinMute"], ["led", "pinLed"], ["battery", "pinBattery"]]) {
+    for (const [key, id] of [["bck", "pinBck"], ["lrck", "pinLrck"], ["dout", "pinDout"], ["mclk", "pinMclk"], ["mute", "pinMute"], ["led", "pinLed"], ["battery", "pinBattery"], ["dacPower", "pinDacPower"], ["dacPower2", "pinDacPower2"]]) {
       pins[key] = Number($(id).value);
     }
+    pins.dacPowerActiveLow = $("pinDacPowerLow").checked;
     await saveConfig({pins}, "Gespeichert");
   });
 

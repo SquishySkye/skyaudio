@@ -196,6 +196,7 @@ esp_err_t WebServer::handleStatus(httpd_req_t* request) {
   document["psram"] = audio_->hasPsram();
   document["maxLatencyMs"] = audio_->core().maxLatencyMs();
   document["dspLoad"] = audio_->dspLoadPercent();
+  document["outputPaused"] = audio_->outputPaused();  // I2S und DAC ruhen (kein Ton)
   document["dspLoadPeak"] = audio_->takeDspLoadPeak();
   wifi_->statusJson(document["wifi"].to<JsonObject>());
   if (battery_ != nullptr) battery_->statusJson(document["battery"].to<JsonObject>());

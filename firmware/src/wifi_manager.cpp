@@ -515,7 +515,14 @@ void WifiManager::setEcoRadio(bool eco) {
   if (ecoRadio_.exchange(eco) == eco) return;
   // Nur die Stromspar-Einstellung umstellen; Sendeleistung und Kanalbreite bleiben.
   WiFi.setSleep(eco);
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  // Leichtschlaf: MAX_MODEM hört nur jedes 3. Beacon (~300 ms, Standard-Hörintervall) statt bei jedem DTIM, und
+  // die vielen Rundsendungen anderer Geräte wecken den Funk nicht mehr. Mit MIN_MODEM war der Funk gemessen 45 %
+  // der Ruhezeit wach. An den ESP gerichtete Pakete (Ton der Sender) hält der Router bis dahin bereit.
+  esp_wifi_set_ps(eco ? WIFI_PS_MAX_MODEM : WIFI_PS_NONE);
+#else
   esp_wifi_set_ps(eco ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+#endif
 }
 
 int WifiManager::linkRssi() {

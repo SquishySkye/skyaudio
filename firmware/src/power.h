@@ -26,6 +26,8 @@ struct SleepPins {
   int bck = -1, lrck = -1, dout = -1, mclk = -1;  // I2S zum DAC: im Schlaf auf LOW (DAC erkennt "Takt steht")
   int led = -1;                                   // Status-LED: im Schlaf aus
   bool ledActiveLow = false;                      // einfarbige XIAO-LED leuchtet bei LOW, also dann HIGH halten
+  int dacPower = -1, dacPower2 = -1;              // schaltbare DAC-Versorgung: im Schlaf aus
+  bool dacPowerActiveLow = false;                 // P-MOSFET: aus = HIGH
 };
 
 class PowerManager {
@@ -33,8 +35,12 @@ class PowerManager {
   void begin(const SleepPins& pins);
   // Hauptschleife. streaming = ein Sender schickt Ton; engaged = jemand ist sonst dabei (Hotspot, Weboberfläche).
   // reason: kurz, was gerade wach hält (fürs Schlafprotokoll), nullptr = nichts
+  // streamRunning: irgendein Stream läuft (auch leise), hält in der Leichtschlaf-Firmware die volle Leistung.
+  // lightSleepMin: nur Leichtschlaf-Firmware, so lange Leichtschlaf vor dem Tiefschlaf (0 = sleepNoLinkMin gilt).
   void loop(bool streaming, bool engaged, bool ecoAllowed, int sleepNoLinkMin, class WifiManager& wifi,
-            const char* reason = nullptr);
+            const char* reason = nullptr, bool streamRunning = false, int lightSleepMin = 0);
+  // Wartezeit der Hauptschleife: im Ruhemodus länger, damit der Prozessor zwischendurch schlafen kann
+  uint32_t loopDelayMs() const { return eco_ ? 100 : 10; }
   void statusJson(JsonObject root) const;
   bool eco() const { return eco_; }
   bool wokeByTimer() const { return wokeByTimer_; }

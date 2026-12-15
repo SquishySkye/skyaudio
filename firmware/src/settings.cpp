@@ -179,6 +179,10 @@ void SettingsStore::serialize(JsonObject root, bool includeSecrets) {
   wifi["txPower"] = settings_.txPowerDbm;
   root["ecoIdle"] = settings_.ecoIdle;
   root["sleepNoLinkMin"] = settings_.sleepNoLinkMin;
+  root["lightSleepMin"] = settings_.lightSleepMin;
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  root["lightSleepBuild"] = true;  // Oberfläche zeigt die Leichtschlaf-Einstellung nur dann
+#endif
   root["ledMode"] = settings_.ledMode;
   JsonObject rooms = root["rooms"].to<JsonObject>();
   JsonArray members = rooms["members"].to<JsonArray>();
@@ -205,6 +209,9 @@ void SettingsStore::serialize(JsonObject root, bool includeSecrets) {
   pins["mute"] = settings_.pins.mute;
   pins["led"] = settings_.pins.led;
   pins["battery"] = settings_.pins.battery;
+  pins["dacPower"] = settings_.pins.dacPower;
+  pins["dacPower2"] = settings_.pins.dacPower2;
+  pins["dacPowerActiveLow"] = settings_.pins.dacPowerActiveLow;
 
   root["webPasswordSet"] = !settings_.webPassword.isEmpty();
   root["audioKeySet"] = !settings_.audioKey.isEmpty();
@@ -348,6 +355,12 @@ bool SettingsStore::mergeJson(JsonObjectConst changes) {
     updatePin("mute", settings_.pins.mute, true);
     updatePin("led", settings_.pins.led, true);
     updatePin("battery", settings_.pins.battery, true);
+    updatePin("dacPower", settings_.pins.dacPower, true);
+    updatePin("dacPower2", settings_.pins.dacPower2, true);
+    if (pins["dacPowerActiveLow"].is<bool>() && pins["dacPowerActiveLow"].as<bool>() != settings_.pins.dacPowerActiveLow) {
+      settings_.pins.dacPowerActiveLow = pins["dacPowerActiveLow"].as<bool>();
+      restartNeeded = true;
+    }
   }
 
   if (changes["audioKey"].is<const char*>()) {
@@ -355,6 +368,7 @@ bool SettingsStore::mergeJson(JsonObjectConst changes) {
   }
   if (changes["ecoIdle"].is<bool>()) settings_.ecoIdle = changes["ecoIdle"].as<bool>();
   if (changes["sleepNoLinkMin"].is<int>()) settings_.sleepNoLinkMin = constrain(changes["sleepNoLinkMin"].as<int>(), 0, 120);
+  if (changes["lightSleepMin"].is<int>()) settings_.lightSleepMin = constrain(changes["lightSleepMin"].as<int>(), 0, 1440);
   if (changes["ledMode"].is<int>()) settings_.ledMode = constrain(changes["ledMode"].as<int>(), 0, 2);
   JsonObjectConst rooms = changes["rooms"];
   if (!rooms.isNull()) {

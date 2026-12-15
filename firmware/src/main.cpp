@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <driver/gpio.h>
 
 #include "audio_engine.h"
 #include "battery.h"
@@ -35,6 +36,8 @@ void writeLed(uint8_t r, uint8_t g, uint8_t b) {
 #ifdef SKYAUDIO_LED_MONO
   pinMode(ledPin, OUTPUT);
   digitalWrite(ledPin, (r | g | b) != 0 ? LOW : HIGH);
+  // Pegel auch im Leichtschlaf halten: Sonst schwebt der Pin dort, und die LED glimmt (frisst Akku)
+  gpio_sleep_sel_dis(static_cast<gpio_num_t>(ledPin));
 #else
   rgbLedWrite(ledPin, r, g, b);
 #endif
@@ -184,6 +187,9 @@ void setup() {
   sleepPins.dout = pins.dout;
   sleepPins.mclk = pins.mclk;
   sleepPins.led = pins.led;
+  sleepPins.dacPower = pins.dacPower;
+  sleepPins.dacPower2 = pins.dacPower2;
+  sleepPins.dacPowerActiveLow = pins.dacPowerActiveLow;
 #ifdef SKYAUDIO_LED_MONO
   sleepPins.ledActiveLow = true;  // XIAO-LED leuchtet bei LOW
 #endif
@@ -272,10 +278,12 @@ void loop() {
   // Energiesparen: Ruhemodus ohne Ton, Tiefschlaf ganz ohne Verbindung.
   bool ecoIdle;
   int sleepNoLinkMin;
+  int lightSleepMin;
   {
     auto guard = store.lock();
     ecoIdle = store.settings().ecoIdle;
     sleepNoLinkMin = store.settings().sleepNoLinkMin;
+    lightSleepMin = store.settings().lightSleepMin;
   }
   // "Dabei" ist, wer am Hotspot hängt oder die Weboberfläche bedient. Nur im Heim-WLAN zu sein reicht nicht mehr,
   // sonst schläft der ESP zu Hause nie (über Nacht leer).
@@ -288,9 +296,19 @@ void loop() {
   const bool hotspot = wifi.hasHotspotClients();
   const bool ui = web.uiActive();
   const char* reason = audible ? "Ton" : (hotspot ? "Hotspot-Gerät" : (ui ? "Weboberfläche" : nullptr));
-  power.loop(audible, hotspot || ui, ecoIdle, sleepNoLinkMin, wifi, reason);
+  power.loop(audible, hotspot || ui, ecoIdle, sleepNoLinkMin, wifi, reason, streamRunning, lightSleepMin);
+#ifdef SKYAUDIO_LIGHT_SLEEP
+  // Ein offener Hotspot neben dem WLAN verhindert den Leichtschlaf (Funk muss dauernd senden). Darum nur in den
+  // ersten 10 Minuten nach dem Einschalten, zum Einrichten, und nur bis zum ersten Ruhemodus (danach nicht wieder
+  // starten: Das Umschalten des Funks mitten in einem Stream-Start gäbe einen Aussetzer). Unterwegs ohne WLAN
+  // startet der Hotspot ohnehin.
+  static bool sideHotspotOver = false;
+  if (power.eco() || nowMs >= 10u * 60000u) sideHotspotOver = true;
+  wifi.setSideHotspotAllowed(!power.wokeByTimer() && !sideHotspotOver);
+#else
   wifi.setSideHotspotAllowed(!power.wokeByTimer());
+#endif
 
   if (web.restartDue()) ESP.restart();
-  delay(10);
+  delay(power.loopDelayMs());  // im Ruhemodus 100 ms: weniger Aufwachen aus dem Leichtschlaf
 }

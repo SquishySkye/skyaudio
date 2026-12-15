@@ -44,6 +44,10 @@ HOTSPOT_ADDRESS = "192.168.4.1"
 
 TICK_SECONDS = 1.0
 POLL_SECONDS = 2.0
+# Ohne Ton und ohne Bedienung nur alle 30 s nachfragen: Jede Anfrage weckt einen Akku-Empfänger aus dem
+# Leichtschlaf (gemessen hielt die 2-s-Abfrage seinen Funk einen guten Teil der Ruhezeit wach).
+IDLE_POLL_SECONDS = 30.0
+BUSY_AFTER_COMMAND_SECONDS = 60.0  # nach einer Bedienung (Panel, Lautstärke) so lange wieder schnell
 AUTO_SCAN_SECONDS = 30.0
 HEARTBEAT_SECONDS = 5.0
 OFFLINE_RESTORE_SECONDS = 10.0  # So lange darf das Gerät fehlen, bevor der alte Ausgang zurückkommt
@@ -203,6 +207,7 @@ class Service:
         self.device: dict | None = None     # letzte Antwort von /api/status
         self.last_seen = 0.0
         self.sleep_interval = 0.0           # zuletzt gemeldeter Weckabstand in s; 0 = Gerät schläft nicht
+        self.last_command = 0.0             # letzte Bedienung (monotonic): danach eine Weile schnell abfragen
         self.problem = ""
 
         self.sender: subprocess.Popen | None = None
@@ -471,12 +476,19 @@ class Service:
         last_poll = 0.0
         while not self.stop.is_set():
             now = time.monotonic()
-            if now - last_poll >= POLL_SECONDS:
+            if now - last_poll >= self.poll_interval(now):
                 last_poll = now
                 self.poll_device()
             self.apply_state()
             self.state_changed.set()
             self.stop.wait(TICK_SECONDS)
+
+    def poll_interval(self, now: float) -> float:
+        """Schnell (2 s), solange Ton läuft, gerade bedient wurde oder das Gerät fehlt; sonst selten."""
+        if now - self.last_command < BUSY_AFTER_COMMAND_SECONDS or self.device is None:
+            return POLL_SECONDS
+        stream = (self.device.get("stream") or {}).get("state", "idle")
+        return POLL_SECONDS if stream != "idle" else IDLE_POLL_SECONDS
 
     def scan_loop(self) -> None:
         self.scan_requested.set()  # Beim Start einmal suchen
@@ -509,6 +521,8 @@ class Service:
 
     # --- Befehle ---
     def command(self, name: str, args: list[str]) -> dict:
+        if name != "status":  # reines Abfragen ist keine Bedienung
+            self.last_command = time.monotonic()  # Bedienung: Zustand eine Weile wieder schnell abfragen
         if name == "status":
             return {"ok": True, **self.snapshot()}
         if name == "shutdown":

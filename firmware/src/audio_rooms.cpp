@@ -301,15 +301,24 @@ void AudioEngine::roomTask() {
   uint32_t lastInvite = 0;
   uint32_t lastTime = 0;
   std::vector<sockaddr_in> targets;
+  bool shortTimeout = true;  // 1 ms in einer Gruppe; allein 200 ms, damit der Prozessor schlafen kann
   for (;;) {
-    // Empfangen (wartet höchstens 1 ms): Einladungen, Uhrabgleich, Ton vom Leiter
+    // Allein (keine Gruppe) gibt es nichts regelmäßig zu senden: Einladungen weckt recvfrom sofort. Mit 1 ms
+    // Zeitlimit liefe dieser Task 500-mal je Sekunde und ließe den Leichtschlaf nie zu.
+    const bool wantShort = core_.roomMode() != AudioCore::RoomMode::Solo || roomHasMembers_.load(std::memory_order_relaxed);
+    if (wantShort != shortTimeout) {
+      shortTimeout = wantShort;
+      const timeval wait = {0, wantShort ? 1000 : 200000};
+      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+    }
+    // Empfangen (wartet höchstens 1 ms bzw. allein 200 ms): Einladungen, Uhrabgleich, Ton vom Leiter
     sockaddr_in source = {};
     socklen_t sourceLength = sizeof(source);
     const int received = recvfrom(fd, incoming, sizeof(incoming) - 1, 0, reinterpret_cast<sockaddr*>(&source), &sourceLength);
     if (received >= 4) {
       handleRoomPacket(fd, incoming, static_cast<size_t>(received), source);
     }
-    else vTaskDelay(1);  // Zeitlimit: Kern kurz freigeben (Task-Watchdog, WLAN)
+    else if (shortTimeout) vTaskDelay(1);  // Zeitlimit: Kern kurz freigeben (Task-Watchdog, WLAN)
 
     const uint32_t now = millis();
     const AudioCore::RoomMode mode = core_.roomMode();

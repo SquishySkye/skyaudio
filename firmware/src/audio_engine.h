@@ -36,6 +36,9 @@ class AudioEngine {
   // Rechenlast des Audio-Tasks in Prozent der verfügbaren Zeit je Block (geglättet) und die Spitze seit
   // der letzten Abfrage. Zeigt, ob EQ, Raumklang und Entschlüsselung noch Luft lassen.
   float dspLoadPercent() const { return dspLoad_.load(std::memory_order_relaxed); }
+  // Ausgang ruht (I2S aus, DAC ohne Strom): ohne Ton nach kurzer Zeit, damit der ESP schlafen und der DAC
+  // abgeschaltet sein kann. Das nächste angenommene Paket weckt ihn wieder.
+  bool outputPaused() const { return outputPaused_.load(std::memory_order_relaxed); }
   float takeDspLoadPeak() { return dspLoadPeak_.exchange(0.f, std::memory_order_relaxed); }
 
   // Audio-Schlüssel setzen (leer = Verschlüsselung aus). Dauert wegen der Schlüsselableitung ~0,1 s.
@@ -121,6 +124,14 @@ class AudioEngine {
 
   bool startI2s(uint32_t sampleRate);
   void changeSampleRate(uint32_t sampleRate);
+  // Ausgang ruhen lassen / wieder starten (nur der Audio-Task). Siehe outputPaused().
+  bool outputPausable() const;
+  void setDacPower(bool on);
+  void pauseOutput();
+  bool resumeOutput(uint32_t sampleRate);
+  std::atomic<bool> outputPaused_{false};
+  std::atomic<uint32_t> acceptedPackets_{0};  // Netzwerk-Task zählt jedes Tonpaket, der ruhende Audio-Task wacht bei Änderung auf
+  void* outputPmLock_ = nullptr;              // esp_pm_lock_handle_t (Leichtschlaf-Firmware): volle Taktrate bei Ton
 
   AudioCore core_;
   PinConfig pins_;
