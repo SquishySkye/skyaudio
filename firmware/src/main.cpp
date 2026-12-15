@@ -161,6 +161,7 @@ void refreshDiscoveryReply() {
 }  // namespace
 
 void setup() {
+  const uint32_t setupStartMs = millis();  // fürs Schlafprotokoll: wie lange der Start bis hier dauerte
   Serial.begin(115200);
   pinMode(kBootButtonPin, INPUT_PULLUP);
   SafeMode::begin();
@@ -187,6 +188,7 @@ void setup() {
   sleepPins.ledActiveLow = true;  // XIAO-LED leuchtet bei LOW
 #endif
   power.begin(sleepPins);
+  power.noteSetupStart(setupStartMs);
 
   // Im abgesicherten Modus kein Audio: Dort lag bisher der wahrscheinlichste Absturzgrund.
   if (SafeMode::active()) {
@@ -199,6 +201,7 @@ void setup() {
   // Neustart wegen Brownout = Akku so leer, dass die Spannung bei den Sendestößen einbricht. Dann bis zum
   // nächsten normalen Start mit 15 statt 20 dBm senden (kleinere Stromspitzen) und in der Oberfläche warnen.
   if (esp_reset_reason() == ESP_RST_BROWNOUT) wifi.setTxCapDbm(15);
+  power.noteWifiStart(millis());
   wifi.begin(store, [] { return audio.core().stats().state != StreamState::Idle; });
   {
     // Schlüssel vor dem ersten Paket setzen: Sonst würde kurz offener Ton angenommen.

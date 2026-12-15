@@ -38,6 +38,10 @@ class PowerManager {
   void statusJson(JsonObject root) const;
   bool eco() const { return eco_; }
   bool wokeByTimer() const { return wokeByTimer_; }
+  // Zeitmarken des Starts (millis), um zu sehen, wo die Wachzeit nach dem Wecken bleibt: Beginn von setup()
+  // (davor: Bootloader-Rest, PSRAM-Prüfung) und Start des WLANs (davor: Einstellungen, Audio-Aufbau).
+  void noteSetupStart(uint32_t ms) { setupStartMs_ = ms; }
+  void noteWifiStart(uint32_t ms) { wifiStartMs_ = ms; }
 
  private:
   void enterEco(class WifiManager& wifi);
@@ -48,6 +52,8 @@ class PowerManager {
   uint32_t noLinkSinceMs_ = 0;   // seit wann niemand dabei ist
   uint32_t linkUpSinceMs_ = 0;   // im Wachfenster: seit wann die WLAN-Anmeldung steht
   bool wokeByTimer_ = false;
+  uint32_t setupStartMs_ = 0;
+  uint32_t wifiStartMs_ = 0;
 };
 
 }  // namespace skyaudio

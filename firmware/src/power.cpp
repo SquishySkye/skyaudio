@@ -38,6 +38,8 @@ RTC_DATA_ATTR uint32_t rtcKeptAwake = 0;     // so oft hielt jemand den ESP nach
 RTC_DATA_ATTR char rtcLastReason[24] = "";   // was ihn zuletzt wach gehalten hat
 RTC_DATA_ATTR uint32_t rtcLinkMsSum = 0;     // Summe der Zeit vom Aufwachen bis zur WLAN-Anmeldung
 RTC_DATA_ATTR uint32_t rtcLinkCount = 0;     // so oft kam die Anmeldung zustande (für den Mittelwert)
+RTC_DATA_ATTR uint32_t rtcSetupMsSum = 0;    // Summe: Aufwachen bis setup() beginnt
+RTC_DATA_ATTR uint32_t rtcWifiStartMsSum = 0;  // Summe: Aufwachen bis das WLAN gestartet wird
 
 // Der RTC-Speicher geht mit leerem Akku verloren. Darum wird das Protokoll gelegentlich in den Flash (NVS)
 // geschrieben (jeder 10. Schlaf, ~alle 5–20 min) und nach dem nächsten Einschalten als "previousLog" gezeigt:
@@ -102,6 +104,7 @@ void PowerManager::begin(const SleepPins& pins) {
       preferences.end();
     }
     rtcQuietCycles = rtcWakes = rtcAwakeMs = rtcSleptS = rtcKeptAwake = rtcLinkMsSum = rtcLinkCount = 0;
+    rtcSetupMsSum = rtcWifiStartMsSum = 0;
     rtcLastReason[0] = 0;
   }
 }
@@ -154,6 +157,8 @@ void PowerManager::loop(bool streaming, bool engaged, bool ecoAllowed, int sleep
       if (linkUpSinceMs_ == 0) {
         linkUpSinceMs_ = now;
         rtcLinkMsSum += now;  // millis zählt ab dem Aufwachen: so lange dauerte die Anmeldung
+        rtcSetupMsSum += setupStartMs_;
+        rtcWifiStartMsSum += wifiStartMs_;
         ++rtcLinkCount;
       }
       if (now - linkUpSinceMs_ < kWindowAfterLinkMs) return;
@@ -195,7 +200,10 @@ void PowerManager::statusJson(JsonObject root) const {
   log["lastReason"] = rtcLastReason;
   log["quietCycles"] = rtcQuietCycles;
   log["nextIntervalS"] = static_cast<uint32_t>(sleepIntervalUs(rtcQuietCycles) / 1000000);
-  log["linkAvgMs"] = rtcLinkCount ? rtcLinkMsSum / rtcLinkCount : 0;  // Aufwachen bis WLAN steht, im Mittel
+  // Wo die Zeit nach dem Wecken bleibt, im Mittel ab Aufwachen (millis): setup() beginnt, WLAN startet, WLAN steht
+  log["setupAvgMs"] = rtcLinkCount ? rtcSetupMsSum / rtcLinkCount : 0;
+  log["wifiStartAvgMs"] = rtcLinkCount ? rtcWifiStartMsSum / rtcLinkCount : 0;
+  log["linkAvgMs"] = rtcLinkCount ? rtcLinkMsSum / rtcLinkCount : 0;
   if (havePreviousLog) {
     // Stand vor dem letzten Einschalten (z. B. bis der Akku leer war)
     JsonObject previous = root["previousLog"].to<JsonObject>();
