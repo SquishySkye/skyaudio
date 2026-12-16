@@ -164,10 +164,13 @@ struct app {
   char device_name[SKY_NAME_BYTES];
   long long last_hello_ms;        // nur Sende-Thread
   atomic_llong last_feedback_ms;  // zuletzt ein SKYF vom Ziel; 0 = vom aktuellen Ziel noch keins
+  atomic_bool link_down;          // Verbindung verloren gemeldet; solange wird auch Stille gesendet (siehe sender_thread)
 };
 
 #define LINK_LOSS_MS 4000  // 4 verpasste Rückmeldungen: einzelne verlorene SKYF bei schwachem Funk lösen nichts aus
 #define AUDIO_GAP_MS 1000  // so lange ohne Ton = neues Tonstück (Pause, Wiedergabe angehalten)
+#define SILENCE_BEFORE_PAUSE_SECONDS 3  // wie in der Android-App: danach wird Stille nicht mehr gesendet
+#define SILENCE_LEVEL 5e-8f             // unter einem halben Schritt bei 24 Bit: nur echte digitale Stille
 
 static long long now_ms(void) {
   struct timespec now;
@@ -427,6 +430,14 @@ static void timespec_add_ns(struct timespec *time, long ns) {
   }
 }
 
+// Nur digitale Stille? Geprüft wird vor quantize(), weil dessen Dither bei 16 Bit aus Stille Rauschen macht.
+static bool is_silent(const float *in, uint32_t count) {
+  for (uint32_t i = 0; i < count; i++) {
+    if (fabsf(in[i]) > SILENCE_LEVEL) return false;
+  }
+  return true;
+}
+
 static void *sender_thread(void *userdata) {
   struct app *app = userdata;
   // Echtzeit-Vorrang, wenn das System ihn erlaubt: Sonst kann bei Last jedes Paket einige Millisekunden warten,
@@ -443,6 +454,8 @@ static void *sender_thread(void *userdata) {
   static struct decimator decimator;
   uint32_t frame_index = 0;
   uint8_t last_format = SKY_FORMAT_S16;
+  uint64_t silent_frames = 0;  // Länge der laufenden Stille in Frames der Senke
+  bool paused = false;         // Stille dauert schon zu lange, es wird nichts gesendet
 
   while (!atomic_load(&app->stopping)) {
     // Warten, bis PipeWire Daten liefert. Ein festes Sendetakt-Raster würde jedes Paket im Schnitt um
@@ -498,6 +511,23 @@ static void *sender_thread(void *userdata) {
         spa_ringbuffer_read_data(&app->ring, app->ring_data, RING_BYTES, read_index & RING_MASK, samples, payload_bytes);
       }
       spa_ringbuffer_read_update(&app->ring, read_index + payload_bytes);
+
+      // PipeWire liefert auch ohne Musik ständig Stille. Würden wir sie weiter senden, käme der Empfänger nie in den
+      // Ruhemodus und sein Akku wäre schnell leer. Der erste Ton danach geht sofort wieder raus.
+      // Ausnahme: Nach "link down" hält der Dienst die Musik an. Nur gesendete Pakete bringen dann eine
+      // Rückmeldung und damit "link up", also läuft die Stille weiter, bis das Gerät wieder antwortet.
+      silent_frames = is_silent(samples, frames * SKY_CHANNELS) ? silent_frames + ring_frames : 0;
+      const bool pause_now = silent_frames >= (uint64_t)SILENCE_BEFORE_PAUSE_SECONDS * app->rate &&
+                             !atomic_load(&app->link_down);
+      if (pause_now != paused) {
+        paused = pause_now;
+        fprintf(stderr, "skyaudio-send: %s\n", paused ? "Stille, Senden pausiert" : "sende wieder");
+      }
+      if (paused) {
+        frame_index += frames;  // die Zeitachse läuft weiter
+        continue;
+      }
+
       quantize(app, samples, frames * SKY_CHANNELS, bits, packet + sizeof(header));
       frame_index += frames;
 
@@ -547,16 +577,18 @@ static void *feedback_thread(void *userdata) {
   const struct timeval timeout = {.tv_sec = 0, .tv_usec = 200000};
   setsockopt(app->socket_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   uint8_t data[64];
-  bool link_down = false;
   while (!atomic_load(&app->stopping)) {
     // Verbindungswächter (läuft mindestens alle 200 ms, dank Zeitlimit). Ausgelöst nur, wenn nach der letzten
     // Rückmeldung noch Ton rausging: Wer einfach nichts abspielt, bekommt kein "link down". Und nur, wenn das Gerät
     // beim Start dieses Tonstücks noch geantwortet hat; sonst schläft es nur und wird gleich vom Ton geweckt.
     const long long feedback_at = atomic_load(&app->last_feedback_ms);
     const bool answered_at_start = atomic_load(&app->audio_run_start_ms) - feedback_at < LINK_LOSS_MS;
-    if (!link_down && feedback_at > 0 && answered_at_start && atomic_load(&app->last_audio_ms) > feedback_at &&
+    // Außerdem muss gerade noch gesendet werden: Nach einer Pause wegen Stille bleiben Rückmeldungen zu Recht aus.
+    const long long audio_at = atomic_load(&app->last_audio_ms);
+    const bool sending = now_ms() - audio_at < AUDIO_GAP_MS;
+    if (!atomic_load(&app->link_down) && feedback_at > 0 && answered_at_start && sending && audio_at > feedback_at &&
         now_ms() - feedback_at > LINK_LOSS_MS) {
-      link_down = true;
+      atomic_store(&app->link_down, true);
       printf("link down\n");
       fflush(stdout);
     }
@@ -593,8 +625,8 @@ static void *feedback_thread(void *userdata) {
     pthread_mutex_unlock(&app->target_lock);
     if (from_target) {
       atomic_store(&app->last_feedback_ms, now_ms());
-      if (link_down) {
-        link_down = false;
+      if (atomic_load(&app->link_down)) {
+        atomic_store(&app->link_down, false);
         printf("link up\n");
         fflush(stdout);
       }
