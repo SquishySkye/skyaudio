@@ -175,6 +175,68 @@ bool AudioEngine::startI2s(uint32_t sampleRate) {
   return true;
 }
 
+void AudioEngine::startTestTone() {
+  core_.startTestTone();
+  acceptedPackets_.fetch_add(1, std::memory_order_relaxed);
+}
+
+AudioEngine::PinActivity AudioEngine::probePin(int pin) const {
+  PinActivity result;
+  result.pin = pin;
+  if (pin < 0) return result;
+  const auto gpio = static_cast<gpio_num_t>(pin);
+  // Nur den Eingangspuffer dazuschalten; I2S treibt den Pin unverändert weiter.
+  gpio_input_enable(gpio);
+  constexpr uint32_t kSamples = 20000;
+  uint32_t high = 0;
+  int last = gpio_get_level(gpio);
+  for (uint32_t i = 0; i < kSamples; i++) {
+    const int level = gpio_get_level(gpio);
+    high += level;
+    result.transitions += level != last;
+    last = level;
+  }
+  result.highShare = static_cast<float>(high) / kSamples;
+  return result;
+}
+
+AudioEngine::PowerReading AudioEngine::probePower(int pin) const {
+  PowerReading result;
+  result.pin = pin;
+  if (pin < 0) return result;
+  const auto gpio = static_cast<gpio_num_t>(pin);
+  const bool configured = pin == pins_.dacPower || pin == pins_.dacPower2;
+  if (!configured) {
+    // Nicht treiben, nur horchen: Bleibt der Pin gegen den Pull-down HIGH, kommt Spannung von außen.
+    gpio_reset_pin(gpio);
+    gpio_set_direction(gpio, GPIO_MODE_INPUT);
+    gpio_pullup_dis(gpio);
+    gpio_pulldown_en(gpio);
+    delay(50);
+    result.externallyPowered = gpio_get_level(gpio) != 0;
+    return result;
+  }
+  if (outputPaused_.load(std::memory_order_relaxed)) return result;  // aus: nichts zu messen
+  // Der erste Messaufruf richtet den ADC ein und nimmt dem Pin dabei kurz den Treiber weg. Danach wieder treiben;
+  // der ADC liest die Spannung am selben Pin trotzdem weiter.
+  analogReadMilliVolts(pin);
+  gpio_set_level(gpio, pins_.dacPowerActiveLow ? 0 : 1);
+  gpio_set_direction(gpio, GPIO_MODE_OUTPUT);
+  gpio_set_drive_capability(gpio, GPIO_DRIVE_CAP_3);
+  delay(300);  // DAC läuft wieder an
+  uint64_t sum = 0;
+  constexpr uint32_t kReadings = 2000;
+  result.minMv = UINT32_MAX;
+  for (uint32_t i = 0; i < kReadings; i++) {
+    const uint32_t mv = analogReadMilliVolts(pin);
+    result.minMv = min(result.minMv, mv);
+    result.maxMv = max(result.maxMv, mv);
+    sum += mv;
+  }
+  result.avgMv = sum / kReadings;
+  return result;
+}
+
 bool AudioEngine::outputPausable() const {
 #ifdef SKYAUDIO_LIGHT_SLEEP
   return true;  // ohne laufendes I2S kann der Prozessor in den Leichtschlaf

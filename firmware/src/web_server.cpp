@@ -425,8 +425,39 @@ esp_err_t WebServer::handleWifiConnect(httpd_req_t* request) {
 
 esp_err_t WebServer::handleTestTone(httpd_req_t* request) {
   if (!checkAuthorized(request) || !checkPostGuard(request)) return ESP_OK;
-  audio_->core().startTestTone();
+  audio_->startTestTone();
   return sendOk(request);
+}
+
+// Verdrahtung prüfen (POST, weil der DAC-Strom beim Messen kurz aussetzt). Optional {"pin": n}: zusätzlich horchen,
+// ob an diesem nicht eingetragenen Pin schon Spannung von außen liegt.
+esp_err_t WebServer::handlePinCheck(httpd_req_t* request) {
+  if (!checkAuthorized(request) || !checkPostGuard(request)) return ESP_OK;
+  JsonDocument body;
+  if (!readJsonBody(request, body)) return ESP_OK;
+  const PinConfig& pins = audio_->pins();
+  JsonDocument document;
+  const std::pair<const char*, int> lines[] = {{"bck", pins.bck}, {"lrck", pins.lrck}, {"dout", pins.dout}};
+  for (const auto& [name, pin] : lines) {
+    const auto activity = audio_->probePin(pin);
+    JsonObject line = document[name].to<JsonObject>();
+    line["pin"] = activity.pin;
+    line["highShare"] = activity.highShare;
+    line["transitions"] = activity.transitions;
+  }
+  const int powerPin = body["pin"] | pins.dacPower;
+  const bool used = powerPin == pins.bck || powerPin == pins.lrck || powerPin == pins.dout;
+  // Nur echte Messpins des ADC1 (GPIO1–10), keine Tonleitung und nicht den Akku-Messpin umstellen
+  if (powerPin >= 1 && powerPin <= 10 && !used && powerPin != pins.battery) {
+    const auto power = audio_->probePower(powerPin);
+    JsonObject line = document["power"].to<JsonObject>();
+    line["pin"] = power.pin;
+    line["external"] = power.externallyPowered;
+    line["minMv"] = power.minMv;
+    line["avgMv"] = power.avgMv;
+    line["maxMv"] = power.maxMv;
+  }
+  return sendJson(request, document);
 }
 
 esp_err_t WebServer::handleRestart(httpd_req_t* request) {
@@ -507,6 +538,7 @@ void WebServer::registerRoutes() {
   add("/api/wifi/remove", HTTP_POST, ROUTE(handleWifiRemove));
   add("/api/wifi/connect", HTTP_POST, ROUTE(handleWifiConnect));
   add("/api/test-tone", HTTP_POST, ROUTE(handleTestTone));
+  add("/api/pin-check", HTTP_POST, ROUTE(handlePinCheck));
   add("/api/restart", HTTP_POST, ROUTE(handleRestart));
   add("/api/factory-reset", HTTP_POST, ROUTE(handleFactoryReset));
   add("/api/crash", HTTP_GET, ROUTE(handleCrash));

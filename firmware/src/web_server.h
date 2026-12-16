@@ -47,6 +47,7 @@ class WebServer {
   esp_err_t handleWifiRemove(httpd_req_t* request);
   esp_err_t handleWifiConnect(httpd_req_t* request);
   esp_err_t handleTestTone(httpd_req_t* request);
+  esp_err_t handlePinCheck(httpd_req_t* request);
   esp_err_t handleRestart(httpd_req_t* request);
   esp_err_t handleFactoryReset(httpd_req_t* request);
   esp_err_t handleFirmwareUpload(httpd_req_t* request);

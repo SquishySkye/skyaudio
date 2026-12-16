@@ -28,6 +28,23 @@ class AudioEngine {
   void startNetwork();
 
   AudioCore& core() { return core_; }
+  // Testton; weckt auch einen ruhenden Ausgang (sonst bliebe er bei abgeschaltetem DAC stumm)
+  void startTestTone();
+
+  // Verdrahtung prüfen: was an den Tonleitungen wirklich anliegt und wie viel Spannung der Strompin unter Last hält
+  struct PinActivity {
+    int pin = -1;
+    float highShare = 0.f;     // Anteil HIGH; ein laufender Takt liegt bei ~0,5
+    uint32_t transitions = 0;  // gesehene Wechsel in den Stichproben; 0 = Leitung steht fest
+  };
+  struct PowerReading {
+    int pin = -1;
+    bool externallyPowered = false;  // ohne eigenen Treiber schon HIGH: hängt an 3V3, dann nie treiben
+    uint32_t minMv = 0, avgMv = 0, maxMv = 0;  // nur bei eingetragenem, aktivem Strompin (Messbereich bis ~3100 mV)
+  };
+  PinActivity probePin(int pin) const;
+  PowerReading probePower(int pin) const;
+  const PinConfig& pins() const { return pins_; }
   bool hasPsram() const { return usingPsram_; }
 
   // Text, den ein Sender als Antwort auf seine Suche bekommt. Wird von der Hauptschleife aktualisiert.
